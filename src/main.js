@@ -274,6 +274,9 @@ function mountShell() {
           </nav>
 
           <div class="topbar-actions">
+            <button class="ctrl-btn primary" id="btn-open-search" title="搜尋並加入台美股或期貨 (快捷鍵 /)">
+              🔍 搜尋個股
+            </button>
             <button class="ctrl-btn" id="btn-color-mode" title="切換台股紅漲綠跌 / 美股綠漲紅跌">
               ${state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌'}
             </button>
@@ -368,6 +371,28 @@ function mountShell() {
       </nav>
 
       <div class="toast-stack" id="toast-stack"></div>
+
+      <!-- Global Search & Add Stock Modal -->
+      <div class="modal-backdrop hidden" id="search-modal-backdrop" role="dialog" aria-modal="true" aria-label="搜尋並加入個股">
+        <div class="search-modal">
+          <div class="search-modal-head">
+            <span>🔍</span>
+            <input
+              type="text"
+              class="search-modal-input"
+              id="modal-search-input"
+              placeholder="輸入台股代號/名稱、美股代號或期貨（如 2330、奇鋐、NVDA、00919）"
+              autocomplete="off"
+            />
+            <button class="btn-ghost" id="btn-close-search" type="button">關閉</button>
+          </div>
+          <div class="search-modal-hint">
+            <span>支援任意台股 4~6 碼代號即時查詢（上市/上櫃）、中文股名、美股與台指期</span>
+            <span class="mono">ESC 關閉</span>
+          </div>
+          <div class="search-modal-list" id="modal-search-list"></div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -503,6 +528,143 @@ function bindGlobalEvents() {
     state.deferredInstallPrompt = null;
     document.getElementById('btn-install-pwa').style.display = 'none';
   });
+
+  // Global Search & Add Stock Modal
+  const backdrop = document.getElementById('search-modal-backdrop');
+  const modalInput = document.getElementById('modal-search-input');
+  let modalDebounce = null;
+
+  document.getElementById('btn-open-search').addEventListener('click', () => openSearchModal());
+  document.getElementById('btn-close-search').addEventListener('click', () => closeSearchModal());
+  backdrop.addEventListener('click', e => {
+    if (e.target === backdrop) closeSearchModal();
+  });
+
+  modalInput.addEventListener('input', () => {
+    clearTimeout(modalDebounce);
+    modalDebounce = setTimeout(() => runModalSearch(modalInput.value.trim()), 200);
+  });
+
+  modalInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      const firstRow = document.querySelector('#modal-search-list [data-modal-view]');
+      if (firstRow) {
+        firstRow.click();
+      }
+    }
+  });
+
+  document.addEventListener('keydown', e => {
+    const tag = document.activeElement?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (e.key === 'Escape' && !backdrop.classList.contains('hidden')) {
+      closeSearchModal();
+    } else if (((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !isTyping)) {
+      e.preventDefault();
+      openSearchModal();
+    }
+  });
+}
+
+function toggleWatchlist(symbol, name, market) {
+  const upper = symbol.toUpperCase();
+  const exists = state.watchlist.some(w => w.symbol === upper);
+  if (exists) {
+    state.watchlist = state.watchlist.filter(w => w.symbol !== upper);
+    store.saveWatchlist(state.watchlist);
+    showToast('已移出自選', `${name || upper} (${upper})`, 'info');
+  } else {
+    const inferredMarket = market || (upper.includes(':NIGHT') || upper.includes(':DAY')
+      ? 'FUTURES'
+      : (upper.endsWith('.TW') || upper.endsWith('.TWO') || upper === '^TWII' ? 'TW' : 'US'));
+    state.watchlist.unshift({ symbol: upper, name: name || upper, market: inferredMarket });
+    store.saveWatchlist(state.watchlist);
+    showToast('已加入自選', `${name || upper} (${upper})`, 'info');
+    fetchQuotes();
+  }
+  renderWatchlist();
+  renderQuoteHero();
+  return !exists;
+}
+
+function openSearchModal() {
+  const backdrop = document.getElementById('search-modal-backdrop');
+  const input = document.getElementById('modal-search-input');
+  backdrop.classList.remove('hidden');
+  input.value = '';
+  setTimeout(() => input.focus(), 30);
+  runModalSearch('');
+}
+
+function closeSearchModal() {
+  document.getElementById('search-modal-backdrop').classList.add('hidden');
+}
+
+async function runModalSearch(q) {
+  const listEl = document.getElementById('modal-search-list');
+  if (!listEl) return;
+  listEl.innerHTML = `<div class="empty-state">搜尋中...</div>`;
+
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    const results = data.results || [];
+
+    // Offer custom direct add if user typed a valid ticker not already in results
+    const cleanQ = q.trim().toUpperCase();
+    if (cleanQ && /^[A-Z0-9.^=:-]{1,12}$/.test(cleanQ) && !results.some(r => r.symbol === cleanQ)) {
+      results.push({
+        symbol: cleanQ,
+        name: `自訂代碼 ${cleanQ}`,
+        market: cleanQ.endsWith('.TW') || cleanQ.endsWith('.TWO') ? 'TW' : 'US',
+        exchange: '直接加入',
+      });
+    }
+
+    if (!results.length) {
+      listEl.innerHTML = `<div class="empty-state">找不到符合「${escHtml(q)}」的標的，請嘗試輸入股票代碼（如 2330、00919、NVDA）。</div>`;
+      return;
+    }
+
+    listEl.innerHTML = results.map(r => {
+      const inWatch = state.watchlist.some(w => w.symbol === r.symbol);
+      return `
+        <div class="search-modal-row">
+          <div class="search-modal-info" data-modal-view="${escHtml(r.symbol)}" data-modal-name="${escHtml(r.name)}" data-modal-mkt="${escHtml(r.market)}">
+            <div style="font-weight:600;font-size:14px">${escHtml(r.name)}</div>
+            <div class="mono text-muted" style="font-size:11px;margin-top:2px">${escHtml(r.symbol)} · ${escHtml(r.exchange || r.market)}</div>
+          </div>
+          <div class="search-modal-actions">
+            <button type="button" class="btn-ghost" data-modal-view="${escHtml(r.symbol)}" data-modal-name="${escHtml(r.name)}" data-modal-mkt="${escHtml(r.market)}">看盤</button>
+            <button type="button" class="btn-watch-toggle ${inWatch ? 'added' : ''}" data-modal-toggle="${escHtml(r.symbol)}" data-modal-name="${escHtml(r.name)}" data-modal-mkt="${escHtml(r.market)}">
+              ${inWatch ? '✓ 已加入' : '+ 加入自選'}
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-modal-view]').forEach(el => {
+      el.addEventListener('click', () => {
+        const sym = el.dataset.modalView;
+        const name = el.dataset.modalName;
+        const market = el.dataset.modalMkt;
+        closeSearchModal();
+        selectSymbol(sym, { name, market });
+      });
+    });
+
+    listEl.querySelectorAll('[data-modal-toggle]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const added = toggleWatchlist(btn.dataset.modalToggle, btn.dataset.modalName, btn.dataset.modalMkt);
+        btn.classList.toggle('added', added);
+        btn.textContent = added ? '✓ 已加入' : '+ 加入自選';
+      });
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div class="empty-state">搜尋失敗：${escHtml(err.message)}</div>`;
+  }
 }
 
 function switchView(view) {
@@ -723,7 +885,10 @@ function renderQuoteHero() {
         <span class="quote-change-pill mono ${d}">
           ${q ? `${fmtSigned(q.change)} (${fmtSigned(q.changePct, '%')})` : '--'}
         </span>
-        <button class="btn-ghost" id="btn-quick-alert" style="margin-left:4px">+ 設定到價警示</button>
+        <button class="btn-watch-toggle ${watchMeta ? 'added' : ''}" id="btn-toggle-watch">
+          ${watchMeta ? '✓ 已在自選' : '+ 加入自選'}
+        </button>
+        <button class="btn-ghost" id="btn-quick-alert">+ 設定到價警示</button>
       </div>
     </div>
 
@@ -738,6 +903,10 @@ function renderQuoteHero() {
       <div class="stat-item"><span class="stat-label">幣別</span><span class="stat-val">${escHtml(q?.currency || '--')}</span></div>
     </div>
   `;
+
+  document.getElementById('btn-toggle-watch')?.addEventListener('click', () => {
+    toggleWatchlist(state.activeSymbol, name, q?.market);
+  });
 
   document.getElementById('btn-quick-alert')?.addEventListener('click', () => {
     switchView('alerts');

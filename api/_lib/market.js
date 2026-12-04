@@ -35,12 +35,34 @@ export const POPULAR_SYMBOLS = [
   { symbol: '2603.TW', name: '長榮',       market: 'TW', exchange: 'TWSE', keywords: '2603 長榮 航運' },
   { symbol: '3231.TW', name: '緯創',       market: 'TW', exchange: 'TWSE', keywords: '3231 緯創 ai' },
   { symbol: '2303.TW', name: '聯電',       market: 'TW', exchange: 'TWSE', keywords: '2303 umc 聯電' },
+  { symbol: '3711.TW', name: '日月光投控', market: 'TW', exchange: 'TWSE', keywords: '3711 ase 日月光 封測' },
+  { symbol: '2357.TW', name: '華碩',       market: 'TW', exchange: 'TWSE', keywords: '2357 asus 華碩' },
+  { symbol: '2376.TW', name: '技嘉',       market: 'TW', exchange: 'TWSE', keywords: '2376 gigabyte 技嘉 ai' },
+  { symbol: '3017.TW', name: '奇鋐',       market: 'TW', exchange: 'TWSE', keywords: '3017 奇鋐 散熱 ai' },
+  { symbol: '6669.TW', name: '緯穎',       market: 'TW', exchange: 'TWSE', keywords: '6669 緯穎 伺服器 ai' },
+  { symbol: '2383.TW', name: '台光電',     market: 'TW', exchange: 'TWSE', keywords: '2383 台光電 pcb' },
+  { symbol: '3034.TW', name: '聯詠',       market: 'TW', exchange: 'TWSE', keywords: '3034 novatek 聯詠' },
+  { symbol: '2379.TW', name: '瑞昱',       market: 'TW', exchange: 'TWSE', keywords: '2379 realtek 瑞昱' },
+  { symbol: '2609.TW', name: '陽明',       market: 'TW', exchange: 'TWSE', keywords: '2609 陽明 航運' },
+  { symbol: '2615.TW', name: '萬海',       market: 'TW', exchange: 'TWSE', keywords: '2615 萬海 航運' },
+  { symbol: '2618.TW', name: '長榮航',     market: 'TW', exchange: 'TWSE', keywords: '2618 長榮航 航空' },
+  { symbol: '2610.TW', name: '華航',       market: 'TW', exchange: 'TWSE', keywords: '2610 華航 航空' },
+  { symbol: '2891.TW', name: '中信金',     market: 'TW', exchange: 'TWSE', keywords: '2891 中信金 金融' },
+  { symbol: '2886.TW', name: '兆豐金',     market: 'TW', exchange: 'TWSE', keywords: '2886 兆豐金 金融' },
+  { symbol: '2884.TW', name: '玉山金',     market: 'TW', exchange: 'TWSE', keywords: '2884 玉山金 金融' },
+  { symbol: '2885.TW', name: '元大金',     market: 'TW', exchange: 'TWSE', keywords: '2885 元大金 金融' },
+  { symbol: '2412.TW', name: '中華電',     market: 'TW', exchange: 'TWSE', keywords: '2412 中華電 電信' },
+  { symbol: '2002.TW', name: '中鋼',       market: 'TW', exchange: 'TWSE', keywords: '2002 中鋼 鋼鐵' },
   { symbol: '0050.TW', name: '元大台灣50', market: 'TW', exchange: 'TWSE', keywords: '0050 etf 台灣50' },
+  { symbol: '006208.TW', name: '富邦台50', market: 'TW', exchange: 'TWSE', keywords: '006208 etf 富邦台50' },
   { symbol: '0056.TW', name: '元大高股息', market: 'TW', exchange: 'TWSE', keywords: '0056 etf 高股息' },
   { symbol: '00878.TW', name: '國泰永續高股息', market: 'TW', exchange: 'TWSE', keywords: '00878 etf 高股息' },
   { symbol: '00919.TW', name: '群益台灣精選高息', market: 'TW', exchange: 'TWSE', keywords: '00919 etf 高股息' },
+  { symbol: '00929.TW', name: '復華台灣科技優息', market: 'TW', exchange: 'TWSE', keywords: '00929 etf 月配 高股息' },
+  { symbol: '00713.TW', name: '元大台灣高息低波', market: 'TW', exchange: 'TWSE', keywords: '00713 etf 高股息' },
   { symbol: '6488.TWO', name: '環球晶',    market: 'TW', exchange: 'TPEx', keywords: '6488 環球晶 上櫃' },
   { symbol: '8069.TWO', name: '元太',      market: 'TW', exchange: 'TPEx', keywords: '8069 元太 上櫃' },
+  { symbol: '3324.TWO', name: '雙鴻',      market: 'TW', exchange: 'TPEx', keywords: '3324 雙鴻 散熱 上櫃' },
   // US Stocks & Indices
   { symbol: 'NVDA',  name: 'NVIDIA 輝達',   market: 'US', exchange: 'NASDAQ', keywords: 'nvda nvidia 輝達 ai gpu' },
   { symbol: 'TSM',   name: '台積電 ADR',    market: 'US', exchange: 'NYSE',   keywords: 'tsm tsmc adr 台積電美股' },
@@ -52,8 +74,17 @@ export const POPULAR_SYMBOLS = [
   { symbol: 'GOOGL', name: 'Alphabet 谷歌', market: 'US', exchange: 'NASDAQ', keywords: 'googl google alphabet 谷歌' },
   { symbol: 'META',  name: 'Meta 臉書',     market: 'US', exchange: 'NASDAQ', keywords: 'meta facebook 臉書' },
   { symbol: 'AVGO',  name: 'Broadcom 博通', market: 'US', exchange: 'NASDAQ', keywords: 'avgo broadcom 博通' },
+  { symbol: 'PLTR',  name: 'Palantir',      market: 'US', exchange: 'NASDAQ', keywords: 'pltr palantir ai' },
+  { symbol: 'ARM',   name: 'Arm Holdings',  market: 'US', exchange: 'NASDAQ', keywords: 'arm 安謀 半導體' },
+  { symbol: 'MU',    name: 'Micron 美光',   market: 'US', exchange: 'NASDAQ', keywords: 'mu micron 美光 記憶體' },
+  { symbol: 'INTC',  name: 'Intel 英特爾',  market: 'US', exchange: 'NASDAQ', keywords: 'intc intel 英特爾' },
+  { symbol: 'NFLX',  name: 'Netflix 網飛',  market: 'US', exchange: 'NASDAQ', keywords: 'nflx netflix 網飛' },
+  { symbol: 'COIN',  name: 'Coinbase',      market: 'US', exchange: 'NASDAQ', keywords: 'coin coinbase 加密貨幣' },
   { symbol: 'QQQ',   name: 'Invesco QQQ',   market: 'US', exchange: 'NASDAQ', keywords: 'qqq nasdaq etf' },
   { symbol: 'SPY',   name: 'SPDR S&P 500',  market: 'US', exchange: 'NYSE',   keywords: 'spy sp500 etf' },
+  { symbol: 'VOO',   name: 'Vanguard S&P 500', market: 'US', exchange: 'NYSE', keywords: 'voo sp500 etf' },
+  { symbol: 'SOXL',  name: '費半三倍做多 ETF', market: 'US', exchange: 'NYSE', keywords: 'soxl 半導體 槓桿 etf' },
+  { symbol: 'TQQQ',  name: '那指三倍做多 ETF', market: 'US', exchange: 'NASDAQ', keywords: 'tqqq 納指 槓桿 etf' },
   { symbol: '^IXIC', name: '那斯達克指數',   market: 'US', exchange: 'INDEX',  keywords: 'ixic nasdaq 那斯達克 美股' },
   { symbol: '^SOX',  name: '費城半導體指數', market: 'US', exchange: 'INDEX',  keywords: 'sox phlx 費半 費城半導體' },
   { symbol: '^GSPC', name: '標普 500 指數',  market: 'US', exchange: 'INDEX',  keywords: 'gspc sp500 標普500' },
@@ -616,22 +647,44 @@ export async function searchSymbols(query) {
     item.keywords.toLowerCase().includes(lower)
   );
 
-  // If user typed a 4-6 digit Taiwan stock code directly, offer both .TW and .TWO quick picks
-  const synthetic = [];
-  if (/^\d{4,6}$/.test(q)) {
-    const twSym = `${q}.TW`;
-    if (!localMatches.some(m => m.symbol === twSym)) {
-      synthetic.push({ symbol: twSym, name: `台股上市 ${q}`, market: 'TW', exchange: 'TWSE' });
+  // If user typed a 4-6 digit Taiwan stock/ETF code (or ending with A-Z like 00679B), resolve live via TWSE MIS
+  const twLiveMatches = [];
+  if (/^\d{4,6}[A-Za-z]?$/.test(q)) {
+    const code = q.toUpperCase();
+    try {
+      const twseUrl = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(`tse_${code}.tw|otc_${code}.tw`)}&json=1&delay=0`;
+      const twseData = await fetchJsonWithTimeout(twseUrl, {
+        headers: { Referer: 'https://mis.twse.com.tw/stock/fibest.jsp' },
+      }, 4500);
+      for (const row of twseData?.msgArray || []) {
+        if (!row.c) continue;
+        const isOtc = row.ex === 'otc' || String(row.key || '').startsWith('otc_');
+        twLiveMatches.push({
+          symbol: `${row.c}.${isOtc ? 'TWO' : 'TW'}`,
+          name: row.n || row.nf || code,
+          market: 'TW',
+          exchange: isOtc ? 'TPEx 上櫃' : 'TWSE 上市',
+        });
+      }
+    } catch {
+      // Fallback to synthetic quick picks below
     }
-    const twoSym = `${q}.TWO`;
-    if (!localMatches.some(m => m.symbol === twoSym)) {
-      synthetic.push({ symbol: twoSym, name: `台股上櫃 ${q}`, market: 'TW', exchange: 'TPEx' });
+
+    if (!twLiveMatches.length) {
+      const twSym = `${code}.TW`;
+      if (!localMatches.some(m => m.symbol === twSym)) {
+        twLiveMatches.push({ symbol: twSym, name: `台股上市 ${code}`, market: 'TW', exchange: 'TWSE' });
+      }
+      const twoSym = `${code}.TWO`;
+      if (!localMatches.some(m => m.symbol === twoSym)) {
+        twLiveMatches.push({ symbol: twoSym, name: `台股上櫃 ${code}`, market: 'TW', exchange: 'TPEx' });
+      }
     }
   }
 
   let remoteMatches = [];
   try {
-    const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=8&newsCount=0`;
+    const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
     const data = await fetchJsonWithTimeout(url, {}, 5000);
     remoteMatches = (data?.quotes || [])
       .filter(item => item.symbol && ['EQUITY', 'ETF', 'INDEX', 'FUTURE'].includes(item.quoteType))
@@ -651,11 +704,11 @@ export async function searchSymbols(query) {
 
   const merged = [];
   const seen = new Set();
-  for (const item of [...localMatches, ...synthetic, ...remoteMatches]) {
+  for (const item of [...twLiveMatches, ...localMatches, ...remoteMatches]) {
     if (!seen.has(item.symbol)) {
       seen.add(item.symbol);
       merged.push(item);
     }
   }
-  return merged.slice(0, 16);
+  return merged.slice(0, 18);
 }
