@@ -1,0 +1,353 @@
+import {
+  createChart,
+  CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
+  LineStyle,
+  CrosshairMode,
+} from 'lightweight-charts';
+
+function formatTaipeiTime(unixSec, isDaily) {
+  const d = new Date((unixSec + 8 * 3600) * 1000);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  if (isDaily) {
+    return `${d.getUTCFullYear()}-${mm}-${dd}`;
+  }
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mi = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${mi}`;
+}
+
+export class ChartPanel {
+  constructor({ mainEl, rsiEl, macdEl, onCrosshair }) {
+    this.mainEl = mainEl;
+    this.rsiEl = rsiEl;
+    this.macdEl = macdEl;
+    this.onCrosshair = onCrosshair;
+
+    this.colorMode = 'tw';
+    this.overlays = { ma: true, bb: true, volume: true, rsi: true, macd: true };
+    this.bars = [];
+    this.indicators = null;
+    this.isDaily = false;
+    this._syncing = false;
+
+    this._initCharts();
+    this._bindResize();
+  }
+
+  _palette() {
+    const isTw = this.colorMode === 'tw';
+    return {
+      up: isTw ? '#EF4444' : '#10B981',
+      down: isTw ? '#10B981' : '#EF4444',
+      upAlpha: isTw ? 'rgba(239, 68, 68, 0.32)' : 'rgba(16, 185, 129, 0.32)',
+      downAlpha: isTw ? 'rgba(16, 185, 129, 0.32)' : 'rgba(239, 68, 68, 0.32)',
+    };
+  }
+
+  _baseChartOptions(height, showTimeAxis = true) {
+    return {
+      height,
+      layout: {
+        background: { color: '#0F141E' },
+        textColor: '#8B99B0',
+        fontFamily: "'JetBrains Mono', 'Inter', monospace",
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: 'rgba(148, 163, 184, 0.06)' },
+        horzLines: { color: 'rgba(148, 163, 184, 0.06)' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: 'rgba(56, 189, 248, 0.4)', width: 1, style: LineStyle.Dashed },
+        horzLine: { color: 'rgba(56, 189, 248, 0.4)', width: 1, style: LineStyle.Dashed },
+      },
+      rightPriceScale: {
+        borderColor: 'rgba(148, 163, 184, 0.14)',
+        scaleMargins: { top: 0.08, bottom: 0.2 },
+      },
+      timeScale: {
+        visible: showTimeAxis,
+        borderColor: 'rgba(148, 163, 184, 0.14)',
+        timeVisible: true,
+        secondsVisible: false,
+        tickMarkFormatter: time => formatTaipeiTime(time, this.isDaily),
+      },
+      localization: {
+        timeFormatter: time => formatTaipeiTime(time, this.isDaily),
+      },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+    };
+  }
+
+  _initCharts() {
+    const pal = this._palette();
+
+    // 1. Main Candlestick + Overlays + Volume Chart
+    this.mainChart = createChart(this.mainEl, this._baseChartOptions(360, true));
+
+    this.candleSeries = this.mainChart.addSeries(CandlestickSeries, {
+      upColor: pal.up,
+      downColor: pal.down,
+      borderUpColor: pal.up,
+      borderDownColor: pal.down,
+      wickUpColor: pal.up,
+      wickDownColor: pal.down,
+    });
+
+    this.volumeSeries = this.mainChart.addSeries(HistogramSeries, {
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'volume',
+    });
+    this.mainChart.priceScale('volume').applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 },
+    });
+
+    this.ma5Series = this.mainChart.addSeries(LineSeries, {
+      color: '#F59E0B',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    this.ma20Series = this.mainChart.addSeries(LineSeries, {
+      color: '#38BDF8',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    this.ma60Series = this.mainChart.addSeries(LineSeries, {
+      color: '#E2E8F0',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    this.bbUpperSeries = this.mainChart.addSeries(LineSeries, {
+      color: 'rgba(245, 158, 11, 0.45)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    this.bbMidSeries = this.mainChart.addSeries(LineSeries, {
+      color: 'rgba(148, 163, 184, 0.4)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    this.bbLowerSeries = this.mainChart.addSeries(LineSeries, {
+      color: 'rgba(56, 189, 248, 0.45)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    // 2. RSI Sub-Chart
+    this.rsiChart = createChart(this.rsiEl, {
+      ...this._baseChartOptions(110, false),
+      rightPriceScale: {
+        borderColor: 'rgba(148, 163, 184, 0.14)',
+        scaleMargins: { top: 0.1, bottom: 0.1 },
+      },
+    });
+    this.rsiSeries = this.rsiChart.addSeries(LineSeries, {
+      color: '#38BDF8',
+      lineWidth: 1.75,
+      priceLineVisible: false,
+    });
+    this.rsiSeries.createPriceLine({
+      price: 70,
+      color: 'rgba(239, 68, 68, 0.45)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: '70',
+    });
+    this.rsiSeries.createPriceLine({
+      price: 30,
+      color: 'rgba(16, 185, 129, 0.45)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: '30',
+    });
+
+    // 3. MACD Sub-Chart
+    this.macdChart = createChart(this.macdEl, {
+      ...this._baseChartOptions(120, true),
+      rightPriceScale: {
+        borderColor: 'rgba(148, 163, 184, 0.14)',
+        scaleMargins: { top: 0.12, bottom: 0.12 },
+      },
+    });
+    this.macdHistSeries = this.macdChart.addSeries(HistogramSeries, {
+      priceLineVisible: false,
+    });
+    this.macdDifSeries = this.macdChart.addSeries(LineSeries, {
+      color: '#F59E0B',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+    });
+    this.macdDeaSeries = this.macdChart.addSeries(LineSeries, {
+      color: '#38BDF8',
+      lineWidth: 1.5,
+      priceLineVisible: false,
+    });
+
+    // Sync timeScale across charts
+    const charts = [this.mainChart, this.rsiChart, this.macdChart];
+    charts.forEach(source => {
+      source.timeScale().subscribeVisibleLogicalRangeChange(range => {
+        if (this._syncing || !range) return;
+        this._syncing = true;
+        charts.forEach(target => {
+          if (target !== source) {
+            try {
+              target.timeScale().setVisibleLogicalRange(range);
+            } catch {
+              // ignore when subchart has no data
+            }
+          }
+        });
+        this._syncing = false;
+      });
+    });
+
+    // Crosshair hover legend
+    this.mainChart.subscribeCrosshairMove(param => {
+      if (!this.onCrosshair) return;
+      if (!param.time || !param.seriesData) {
+        this.onCrosshair(null);
+        return;
+      }
+      const candle = param.seriesData.get(this.candleSeries);
+      const ma5 = param.seriesData.get(this.ma5Series);
+      const ma20 = param.seriesData.get(this.ma20Series);
+      const ma60 = param.seriesData.get(this.ma60Series);
+      const vol = param.seriesData.get(this.volumeSeries);
+      if (candle) {
+        this.onCrosshair({
+          time: formatTaipeiTime(param.time, this.isDaily),
+          open: candle.open,
+          high: candle.high,
+          low: candle.low,
+          close: candle.close,
+          volume: vol?.value ?? null,
+          ma5: ma5?.value ?? null,
+          ma20: ma20?.value ?? null,
+          ma60: ma60?.value ?? null,
+        });
+      }
+    });
+  }
+
+  _bindResize() {
+    this._ro = new ResizeObserver(() => this.resize());
+    if (this.mainEl.parentElement) {
+      this._ro.observe(this.mainEl.parentElement);
+    }
+  }
+
+  resize() {
+    const w = this.mainEl.clientWidth;
+    if (!w) return;
+    const isMobile = window.innerWidth < 768;
+    this.mainChart.applyOptions({ width: w, height: isMobile ? 300 : 360 });
+    this.rsiChart.applyOptions({ width: w, height: isMobile ? 96 : 110 });
+    this.macdChart.applyOptions({ width: w, height: isMobile ? 104 : 120 });
+  }
+
+  setColorMode(mode) {
+    this.colorMode = mode;
+    const pal = this._palette();
+    this.candleSeries.applyOptions({
+      upColor: pal.up,
+      downColor: pal.down,
+      borderUpColor: pal.up,
+      borderDownColor: pal.down,
+      wickUpColor: pal.up,
+      wickDownColor: pal.down,
+    });
+    if (this.bars.length && this.indicators) {
+      this._renderSeriesData();
+    }
+  }
+
+  setOverlays(next) {
+    this.overlays = { ...this.overlays, ...next };
+    this._applyOverlayVisibility();
+  }
+
+  _applyOverlayVisibility() {
+    const showMa = !!this.overlays.ma;
+    const showBb = !!this.overlays.bb;
+    const showVol = !!this.overlays.volume;
+
+    this.ma5Series.applyOptions({ visible: showMa });
+    this.ma20Series.applyOptions({ visible: showMa });
+    this.ma60Series.applyOptions({ visible: showMa });
+    this.bbUpperSeries.applyOptions({ visible: showBb });
+    this.bbMidSeries.applyOptions({ visible: showBb });
+    this.bbLowerSeries.applyOptions({ visible: showBb });
+    this.volumeSeries.applyOptions({ visible: showVol });
+  }
+
+  setData(bars, indicators, interval) {
+    this.bars = bars || [];
+    this.indicators = indicators;
+    this.isDaily = interval === '1d' || interval === '1wk';
+    this._renderSeriesData();
+    this._applyOverlayVisibility();
+    this.mainChart.timeScale().fitContent();
+  }
+
+  _renderSeriesData() {
+    const pal = this._palette();
+    const bars = this.bars;
+    const ind = this.indicators;
+
+    this.candleSeries.setData(
+      bars.map(b => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      }))
+    );
+
+    this.volumeSeries.setData(
+      bars.map(b => ({
+        time: b.time,
+        value: b.volume || 0,
+        color: b.close >= b.open ? pal.upAlpha : pal.downAlpha,
+      }))
+    );
+
+    this.ma5Series.setData(ind?.ma5 || []);
+    this.ma20Series.setData(ind?.ma20 || []);
+    this.ma60Series.setData(ind?.ma60 || []);
+
+    this.bbUpperSeries.setData(ind?.bollinger?.upper || []);
+    this.bbMidSeries.setData(ind?.bollinger?.middle || []);
+    this.bbLowerSeries.setData(ind?.bollinger?.lower || []);
+
+    this.rsiSeries.setData(ind?.rsi || []);
+
+    this.macdDifSeries.setData(ind?.macd?.dif || []);
+    this.macdDeaSeries.setData(ind?.macd?.dea || []);
+    this.macdHistSeries.setData(
+      (ind?.macd?.hist || []).map(p => ({
+        time: p.time,
+        value: p.value,
+        color: p.value >= 0 ? pal.up : pal.down,
+      }))
+    );
+  }
+}

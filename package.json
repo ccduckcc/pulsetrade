@@ -1,0 +1,18 @@
+{
+  "name": "pulsetrade",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "免 API Key 即時台美股與台指期夜盤監控 PWA",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "lightweight-charts": "^5.1.0"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}

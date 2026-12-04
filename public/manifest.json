@@ -1,0 +1,32 @@
+{
+  "name": "PulseTrade 台美股與台指期夜盤監控",
+  "short_name": "PulseTrade",
+  "description": "免 API Key 即時台股、美股、台指期夜盤監控 PWA，含 K 線、MA/布林/RSI/MACD、買賣建議、到價警示與持股損益。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B0E14",
+  "theme_color": "#0B0E14",
+  "lang": "zh-Hant",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
