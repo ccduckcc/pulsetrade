@@ -15,13 +15,23 @@ export const DEFAULT_WATCHLIST = [
   { symbol: '2330.TW',   name: '台積電',     market: 'TW' },
   { symbol: '2317.TW',   name: '鴻海',       market: 'TW' },
   { symbol: '2454.TW',   name: '聯發科',     market: 'TW' },
-  { symbol: '0050.TW',   name: '元大台灣50', market: 'TW' },
-  { symbol: '00878.TW',  name: '國泰永續高股息', market: 'TW' },
+  { symbol: '0050.TW',   name: '元大台灣50', market: 'ETF' },
+  { symbol: '00878.TW',  name: '國泰永續高股息', market: 'ETF' },
   { symbol: 'NVDA',      name: 'NVIDIA 輝達', market: 'US' },
   { symbol: 'TSM',       name: '台積電 ADR',  market: 'US' },
   { symbol: 'AAPL',      name: 'Apple 蘋果',  market: 'US' },
   { symbol: 'TSLA',      name: 'Tesla 特斯拉', market: 'US' },
 ];
+
+const KNOWN_US_ETFS = new Set(['QQQ', 'SPY', 'VOO', 'VT', 'VTI', 'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'DIA', 'IWM', 'ARKK', 'SMH', 'TLT']);
+
+export function inferMarketCategory(symbol, fallback = 'US') {
+  const s = String(symbol || '').toUpperCase();
+  if (s.includes(':NIGHT') || s.includes(':DAY')) return 'FUTURES';
+  if (/^00\d{2,4}[A-Z]?\.TWO?$/.test(s) || KNOWN_US_ETFS.has(s)) return 'ETF';
+  if (s.endsWith('.TW') || s.endsWith('.TWO') || s === '^TWII') return 'TW';
+  return fallback || 'US';
+}
 
 export const DEFAULT_SETTINGS = {
   colorMode: 'tw', // 'tw' = 紅漲綠跌, 'us' = 綠漲紅跌
@@ -51,7 +61,11 @@ function writeJson(key, value) {
 export const store = {
   getWatchlist() {
     const list = readJson(KEYS.WATCHLIST, null);
-    return Array.isArray(list) && list.length ? list : [...DEFAULT_WATCHLIST];
+    if (!Array.isArray(list) || !list.length) return [...DEFAULT_WATCHLIST];
+    return list.map(item => ({
+      ...item,
+      market: item.market === 'ETF' ? 'ETF' : inferMarketCategory(item.symbol, item.market),
+    }));
   },
   saveWatchlist(list) {
     writeJson(KEYS.WATCHLIST, list);

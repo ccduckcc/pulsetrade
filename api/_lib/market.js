@@ -53,13 +53,13 @@ export const POPULAR_SYMBOLS = [
   { symbol: '2885.TW', name: '元大金',     market: 'TW', exchange: 'TWSE', keywords: '2885 元大金 金融' },
   { symbol: '2412.TW', name: '中華電',     market: 'TW', exchange: 'TWSE', keywords: '2412 中華電 電信' },
   { symbol: '2002.TW', name: '中鋼',       market: 'TW', exchange: 'TWSE', keywords: '2002 中鋼 鋼鐵' },
-  { symbol: '0050.TW', name: '元大台灣50', market: 'TW', exchange: 'TWSE', keywords: '0050 etf 台灣50' },
-  { symbol: '006208.TW', name: '富邦台50', market: 'TW', exchange: 'TWSE', keywords: '006208 etf 富邦台50' },
-  { symbol: '0056.TW', name: '元大高股息', market: 'TW', exchange: 'TWSE', keywords: '0056 etf 高股息' },
-  { symbol: '00878.TW', name: '國泰永續高股息', market: 'TW', exchange: 'TWSE', keywords: '00878 etf 高股息' },
-  { symbol: '00919.TW', name: '群益台灣精選高息', market: 'TW', exchange: 'TWSE', keywords: '00919 etf 高股息' },
-  { symbol: '00929.TW', name: '復華台灣科技優息', market: 'TW', exchange: 'TWSE', keywords: '00929 etf 月配 高股息' },
-  { symbol: '00713.TW', name: '元大台灣高息低波', market: 'TW', exchange: 'TWSE', keywords: '00713 etf 高股息' },
+  { symbol: '0050.TW', name: '元大台灣50', market: 'ETF', exchange: 'TWSE', keywords: '0050 etf 台灣50' },
+  { symbol: '006208.TW', name: '富邦台50', market: 'ETF', exchange: 'TWSE', keywords: '006208 etf 富邦台50' },
+  { symbol: '0056.TW', name: '元大高股息', market: 'ETF', exchange: 'TWSE', keywords: '0056 etf 高股息' },
+  { symbol: '00878.TW', name: '國泰永續高股息', market: 'ETF', exchange: 'TWSE', keywords: '00878 etf 高股息' },
+  { symbol: '00919.TW', name: '群益台灣精選高息', market: 'ETF', exchange: 'TWSE', keywords: '00919 etf 高股息' },
+  { symbol: '00929.TW', name: '復華台灣科技優息', market: 'ETF', exchange: 'TWSE', keywords: '00929 etf 月配 高股息' },
+  { symbol: '00713.TW', name: '元大台灣高息低波', market: 'ETF', exchange: 'TWSE', keywords: '00713 etf 高股息' },
   { symbol: '6488.TWO', name: '環球晶',    market: 'TW', exchange: 'TPEx', keywords: '6488 環球晶 上櫃' },
   { symbol: '8069.TWO', name: '元太',      market: 'TW', exchange: 'TPEx', keywords: '8069 元太 上櫃' },
   { symbol: '3324.TWO', name: '雙鴻',      market: 'TW', exchange: 'TPEx', keywords: '3324 雙鴻 散熱 上櫃' },
@@ -80,11 +80,11 @@ export const POPULAR_SYMBOLS = [
   { symbol: 'INTC',  name: 'Intel 英特爾',  market: 'US', exchange: 'NASDAQ', keywords: 'intc intel 英特爾' },
   { symbol: 'NFLX',  name: 'Netflix 網飛',  market: 'US', exchange: 'NASDAQ', keywords: 'nflx netflix 網飛' },
   { symbol: 'COIN',  name: 'Coinbase',      market: 'US', exchange: 'NASDAQ', keywords: 'coin coinbase 加密貨幣' },
-  { symbol: 'QQQ',   name: 'Invesco QQQ',   market: 'US', exchange: 'NASDAQ', keywords: 'qqq nasdaq etf' },
-  { symbol: 'SPY',   name: 'SPDR S&P 500',  market: 'US', exchange: 'NYSE',   keywords: 'spy sp500 etf' },
-  { symbol: 'VOO',   name: 'Vanguard S&P 500', market: 'US', exchange: 'NYSE', keywords: 'voo sp500 etf' },
-  { symbol: 'SOXL',  name: '費半三倍做多 ETF', market: 'US', exchange: 'NYSE', keywords: 'soxl 半導體 槓桿 etf' },
-  { symbol: 'TQQQ',  name: '那指三倍做多 ETF', market: 'US', exchange: 'NASDAQ', keywords: 'tqqq 納指 槓桿 etf' },
+  { symbol: 'QQQ',   name: 'Invesco QQQ',   market: 'ETF', exchange: 'NASDAQ', keywords: 'qqq nasdaq etf' },
+  { symbol: 'SPY',   name: 'SPDR S&P 500',  market: 'ETF', exchange: 'NYSE',   keywords: 'spy sp500 etf' },
+  { symbol: 'VOO',   name: 'Vanguard S&P 500', market: 'ETF', exchange: 'NYSE', keywords: 'voo sp500 etf' },
+  { symbol: 'SOXL',  name: '費半三倍做多 ETF', market: 'ETF', exchange: 'NYSE', keywords: 'soxl 半導體 槓桿 etf' },
+  { symbol: 'TQQQ',  name: '那指三倍做多 ETF', market: 'ETF', exchange: 'NASDAQ', keywords: 'tqqq 納指 槓桿 etf' },
   { symbol: '^IXIC', name: '那斯達克指數',   market: 'US', exchange: 'INDEX',  keywords: 'ixic nasdaq 那斯達克 美股' },
   { symbol: '^SOX',  name: '費城半導體指數', market: 'US', exchange: 'INDEX',  keywords: 'sox phlx 費半 費城半導體' },
   { symbol: '^GSPC', name: '標普 500 指數',  market: 'US', exchange: 'INDEX',  keywords: 'gspc sp500 標普500' },
@@ -636,9 +636,65 @@ export async function getHistory(symbol, interval = '15m', range) {
   return fetchYahooHistory(upper, interval, range);
 }
 
-export async function searchSymbols(query) {
+// Cached full Taiwan stock & ETF directory (~2,400 TWSE + TPEx stocks) for Chinese name search
+let twDirCache = { items: [], loadedAt: 0 };
+const TW_DIR_TTL_MS = 12 * 3600 * 1000;
+
+async function loadTaiwanStockDirectory() {
+  if (twDirCache.items.length && Date.now() - twDirCache.loadedAt < TW_DIR_TTL_MS) {
+    return twDirCache.items;
+  }
+
+  const items = [];
+  const [twseRes, tpexRes] = await Promise.allSettled([
+    fetchJsonWithTimeout('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', {}, 6000),
+    fetchJsonWithTimeout('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes', {}, 6000),
+  ]);
+
+  if (twseRes.status === 'fulfilled' && Array.isArray(twseRes.value)) {
+    for (const row of twseRes.value) {
+      const code = String(row.Code || '').trim();
+      const name = String(row.Name || '').trim();
+      if (!code || !name) continue;
+      const isEtf = code.startsWith('00');
+      items.push({
+        symbol: `${code}.TW`,
+        code,
+        name,
+        market: isEtf ? 'ETF' : 'TW',
+        exchange: isEtf ? 'TWSE ETF' : 'TWSE 上市',
+      });
+    }
+  }
+
+  if (tpexRes.status === 'fulfilled' && Array.isArray(tpexRes.value)) {
+    for (const row of tpexRes.value) {
+      const code = String(row.SecuritiesCompanyCode || '').trim();
+      const name = String(row.CompanyName || '').trim();
+      if (!code || !name) continue;
+      const isEtf = code.startsWith('00');
+      items.push({
+        symbol: `${code}.TWO`,
+        code,
+        name,
+        market: isEtf ? 'ETF' : 'TW',
+        exchange: isEtf ? 'TPEx ETF' : 'TPEx 上櫃',
+      });
+    }
+  }
+
+  if (items.length) {
+    twDirCache = { items, loadedAt: Date.now() };
+  }
+  return twDirCache.items;
+}
+
+export async function searchSymbols(query, category = 'ALL') {
   const q = (query || '').trim();
-  if (!q) return POPULAR_SYMBOLS.slice(0, 14);
+  const filterCat = list =>
+    !category || category === 'ALL' ? list : list.filter(x => x.market === category);
+
+  if (!q) return filterCat(POPULAR_SYMBOLS).slice(0, 20);
 
   const lower = q.toLowerCase();
   const localMatches = POPULAR_SYMBOLS.filter(item =>
@@ -647,9 +703,34 @@ export async function searchSymbols(query) {
     item.keywords.toLowerCase().includes(lower)
   );
 
-  // If user typed a 4-6 digit Taiwan stock/ETF code (or ending with A-Z like 00679B), resolve live via TWSE MIS
+  // Full Taiwan stock & ETF directory search (supports ANY Chinese stock name or code!)
+  let twDirMatches = [];
+  const hasCjk = /[\u4e00-\u9fff]/.test(q);
+  const isTwCode = /^\d{2,6}[A-Za-z]?$/.test(q);
+  if (hasCjk || isTwCode) {
+    try {
+      const dir = await loadTaiwanStockDirectory();
+      const exact = [];
+      const partial = [];
+      for (const item of dir) {
+        if (item.code === q.toUpperCase() || item.name === q) {
+          exact.push(item);
+        } else if (
+          item.name.toLowerCase().includes(lower) ||
+          item.code.toLowerCase().startsWith(lower)
+        ) {
+          partial.push(item);
+        }
+      }
+      twDirMatches = [...exact, ...partial].slice(0, 16);
+    } catch {
+      // Directory unavailable, fall through to live TWSE MIS / Yahoo
+    }
+  }
+
+  // If user typed a 4-6 digit Taiwan stock/ETF code and directory missed it, resolve live via TWSE MIS
   const twLiveMatches = [];
-  if (/^\d{4,6}[A-Za-z]?$/.test(q)) {
+  if (/^\d{4,6}[A-Za-z]?$/.test(q) && !twDirMatches.some(m => m.code === q.toUpperCase())) {
     const code = q.toUpperCase();
     try {
       const twseUrl = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(`tse_${code}.tw|otc_${code}.tw`)}&json=1&delay=0`;
@@ -659,56 +740,234 @@ export async function searchSymbols(query) {
       for (const row of twseData?.msgArray || []) {
         if (!row.c) continue;
         const isOtc = row.ex === 'otc' || String(row.key || '').startsWith('otc_');
+        const isEtf = String(row.c).startsWith('00');
         twLiveMatches.push({
           symbol: `${row.c}.${isOtc ? 'TWO' : 'TW'}`,
           name: row.n || row.nf || code,
-          market: 'TW',
+          market: isEtf ? 'ETF' : 'TW',
           exchange: isOtc ? 'TPEx 上櫃' : 'TWSE 上市',
         });
       }
     } catch {
-      // Fallback to synthetic quick picks below
-    }
-
-    if (!twLiveMatches.length) {
-      const twSym = `${code}.TW`;
-      if (!localMatches.some(m => m.symbol === twSym)) {
-        twLiveMatches.push({ symbol: twSym, name: `台股上市 ${code}`, market: 'TW', exchange: 'TWSE' });
-      }
-      const twoSym = `${code}.TWO`;
-      if (!localMatches.some(m => m.symbol === twoSym)) {
-        twLiveMatches.push({ symbol: twoSym, name: `台股上櫃 ${code}`, market: 'TW', exchange: 'TPEx' });
-      }
+      // Ignore
     }
   }
 
   let remoteMatches = [];
-  try {
-    const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
-    const data = await fetchJsonWithTimeout(url, {}, 5000);
-    remoteMatches = (data?.quotes || [])
-      .filter(item => item.symbol && ['EQUITY', 'ETF', 'INDEX', 'FUTURE'].includes(item.quoteType))
-      .map(item => {
-        const sym = item.symbol.toUpperCase();
-        const isTw = sym.endsWith('.TW') || sym.endsWith('.TWO') || sym === '^TWII';
-        return {
-          symbol: sym,
-          name: NAME_MAP.get(sym) || item.shortname || item.longname || sym,
-          market: isTw ? 'TW' : 'US',
-          exchange: item.exchDisp || item.exchange || '',
-        };
-      });
-  } catch {
-    // Local search still works offline or if Yahoo search throttles
+  if (!hasCjk) {
+    try {
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=10&newsCount=0`;
+      const data = await fetchJsonWithTimeout(url, {}, 5000);
+      remoteMatches = (data?.quotes || [])
+        .filter(item => item.symbol && ['EQUITY', 'ETF', 'INDEX', 'FUTURE'].includes(item.quoteType))
+        .map(item => {
+          const sym = item.symbol.toUpperCase();
+          const isTw = sym.endsWith('.TW') || sym.endsWith('.TWO') || sym === '^TWII';
+          const isEtf = item.quoteType === 'ETF';
+          return {
+            symbol: sym,
+            name: NAME_MAP.get(sym) || item.shortname || item.longname || sym,
+            market: isEtf ? 'ETF' : (isTw ? 'TW' : 'US'),
+            exchange: item.exchDisp || item.exchange || '',
+          };
+        });
+    } catch {
+      // Local + TW directory still work
+    }
   }
 
   const merged = [];
   const seen = new Set();
-  for (const item of [...twLiveMatches, ...localMatches, ...remoteMatches]) {
+  for (const item of [...localMatches, ...twDirMatches, ...twLiveMatches, ...remoteMatches]) {
     if (!seen.has(item.symbol)) {
       seen.add(item.symbol);
       merged.push(item);
     }
   }
-  return merged.slice(0, 18);
+  return filterCat(merged).slice(0, 20);
 }
+
+// 4. Live Financial News + Major Price-Impacting Event Detector (Zero API Key)
+const EVENT_RULES = [
+  {
+    impact: 'bearish',
+    impactLabel: '利空風險',
+    patterns: [
+      { re: /跌停|重挫|暴跌|崩跌/, tag: '急跌警示' },
+      { re: /不如預期|未達標|財報失色|獲利下滑|虧損/, tag: '財報利空' },
+      { re: /營收衰退|營收年減|營收月減|下修財測|下修/, tag: '展望下修' },
+      { re: /關稅|禁令|制裁|出口管制|反壟斷|訴訟|罰款/, tag: '政策/法規風險' },
+      { re: /降評|砍目標價|外資大賣|倒貨/, tag: '法人降評' },
+      { re: /處置股|注意股|分盤交易|違約|減資|增資稀釋|停工|火災|裁員/, tag: '重大風險事件' },
+      { re: /利空/, tag: '市場利空' },
+    ],
+  },
+  {
+    impact: 'bullish',
+    impactLabel: '利多催化',
+    patterns: [
+      { re: /漲停|飆漲|大漲|強攻/, tag: '強勢大漲' },
+      { re: /營收創高|創歷史新高|創同期新高|營收大增|營收暴衝/, tag: '營收創高' },
+      { re: /優於預期|財報亮眼|獲利大增|法說報喜|上修財測/, tag: '財報利多' },
+      { re: /大單|AI大單|擴產|新廠|新品發表|合作案|切入供應鏈/, tag: '訂單/擴產' },
+      { re: /調升目標價|目標價上調|買進評等|外資大買|加碼/, tag: '法人看多' },
+      { re: /庫藏股|配息創高|高殖利率|受惠|利多/, tag: '利多題材' },
+    ],
+  },
+  {
+    impact: 'catalyst',
+    impactLabel: '重大日程',
+    patterns: [
+      { re: /除息|除權|填息|配息|股利/, tag: '除權息/配息' },
+      { re: /法說會|法人說明會/, tag: '法說會' },
+      { re: /財報|季報|年報|EPS/, tag: '財報事件' },
+      { re: /聯準會|Fed|FOMC|升息|降息|利率|CPI|非農/, tag: '總經/利率' },
+      { re: /結算日|台指期結算|MSCI|調整權重|股東會|併購|收購|分拆/, tag: '關鍵日程' },
+    ],
+  },
+];
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .trim();
+}
+
+function classifyHeadline(title) {
+  for (const group of EVENT_RULES) {
+    for (const rule of group.patterns) {
+      if (rule.re.test(title)) {
+        return {
+          impact: group.impact,
+          impactLabel: group.impactLabel,
+          tag: rule.tag,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function buildNewsQuery(symbol, name) {
+  const upper = symbol.toUpperCase();
+  if (upper.startsWith('TXF:') || upper.startsWith('MXF:') || upper.startsWith('TMF:')) {
+    return '台指期 夜盤 OR 台股 OR 美股 費半';
+  }
+  if (upper.startsWith('EXF:')) {
+    return '電子期 台股 電子股 半導體';
+  }
+  if (upper === '^TWII') return '台股 加權指數 大盤';
+  if (upper === '^SOX') return '費城半導體 指數 美股 半導體';
+  if (upper === '^IXIC') return '那斯達克 美股 科技股';
+  if (upper === '^GSPC') return '標普500 美股 聯準會';
+
+  const cleanCode = upper.replace(/\.TWO?$/, '');
+  const cleanName = (name || NAME_MAP.get(upper) || '').replace(/\s+/g, ' ').trim();
+  if (upper.endsWith('.TW') || upper.endsWith('.TWO')) {
+    return cleanName && cleanName !== upper
+      ? `${cleanName} ${cleanCode} 股價 OR 財報 OR 除息 OR 法說`
+      : `${cleanCode} 台股 股價`;
+  }
+  return cleanName && cleanName !== upper
+    ? `${cleanName} ${cleanCode} 股價 OR 財報`
+    : `${cleanCode} stock earnings OR price`;
+}
+
+export async function getNewsAndEvents(symbol, name = '') {
+  const query = buildNewsQuery(symbol, name);
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+
+  const news = [];
+  const seenTitles = new Set();
+
+  // 1. Google News RSS (Traditional Chinese)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const res = await fetch(rssUrl, {
+      signal: controller.signal,
+      headers: { 'User-Agent': UA },
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const xml = await res.text();
+      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+      let match;
+      while ((match = itemRegex.exec(xml)) !== null && news.length < 18) {
+        const block = match[1];
+        const rawTitle = decodeXmlEntities((block.match(/<title>([\s\S]*?)<\/title>/) || [])[1]);
+        const link = decodeXmlEntities((block.match(/<link>([\s\S]*?)<\/link>/) || [])[1]);
+        const pubDate = decodeXmlEntities((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]);
+        const sourceTag = decodeXmlEntities((block.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1]);
+
+        if (!rawTitle || !link) continue;
+        // Strip trailing " - SourceName" from Google News titles
+        const dashIdx = rawTitle.lastIndexOf(' - ');
+        const title = dashIdx > 8 ? rawTitle.slice(0, dashIdx).trim() : rawTitle;
+        const source = sourceTag || (dashIdx > 8 ? rawTitle.slice(dashIdx + 3).trim() : '財經新聞');
+
+        const key = title.slice(0, 24);
+        if (seenTitles.has(key)) continue;
+        seenTitles.add(key);
+
+        const ts = pubDate ? Date.parse(pubDate) : Date.now();
+        const eventMeta = classifyHeadline(title);
+
+        news.push({
+          title,
+          link,
+          source,
+          publishedAt: Number.isFinite(ts) ? new Date(ts).toISOString() : new Date().toISOString(),
+          timestamp: Number.isFinite(ts) ? ts : Date.now(),
+          event: eventMeta,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[NEWS] Google RSS failed:', err.message);
+  }
+
+  // 2. Supplement with Yahoo Finance News for US stocks if few results
+  if (news.length < 6 && !symbol.includes(':')) {
+    try {
+      const yUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=0&newsCount=6`;
+      const yData = await fetchJsonWithTimeout(yUrl, {}, 4500);
+      for (const item of yData?.news || []) {
+        if (!item.title || !item.link) continue;
+        const key = item.title.slice(0, 24);
+        if (seenTitles.has(key)) continue;
+        seenTitles.add(key);
+        const ts = item.providerPublishTime ? item.providerPublishTime * 1000 : Date.now();
+        news.push({
+          title: item.title,
+          link: item.link,
+          source: item.publisher || 'Yahoo Finance',
+          publishedAt: new Date(ts).toISOString(),
+          timestamp: ts,
+          event: classifyHeadline(item.title),
+        });
+      }
+    } catch {
+      // Ignore supplementary failure
+    }
+  }
+
+  news.sort((a, b) => b.timestamp - a.timestamp);
+  const majorEvents = news.filter(n => n.event !== null).slice(0, 8);
+
+  return {
+    symbol,
+    query,
+    news: news.slice(0, 16),
+    majorEvents,
+    timestamp: Date.now(),
+  };
+}
+

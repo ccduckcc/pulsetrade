@@ -2,12 +2,14 @@ import { defineConfig } from 'vite';
 import quoteHandler from './api/quote.js';
 import historyHandler from './api/history.js';
 import searchHandler from './api/search.js';
+import newsHandler from './api/news.js';
 
 function vercelApiDevPlugin() {
   const routes = {
     '/api/quote': quoteHandler,
     '/api/history': historyHandler,
     '/api/search': searchHandler,
+    '/api/news': newsHandler,
   };
 
   return {
