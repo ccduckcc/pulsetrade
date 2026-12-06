@@ -2,7 +2,7 @@ import { getNewsAndEvents } from './_lib/market.js';
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
 
   const symbol = String(req.query?.symbol || '').trim();
   const name = String(req.query?.name || '').trim();

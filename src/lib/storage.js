@@ -1,4 +1,4 @@
-// Persistent LocalStorage state for Watchlist, Alerts, Portfolio, and Settings
+// Persistent LocalStorage state for Watchlist, Alerts, Portfolio, Settings, and Workspace Preferences
 
 const KEYS = {
   WATCHLIST: 'pulsetrade_watchlist_v1',
@@ -6,6 +6,7 @@ const KEYS = {
   ALERT_LOGS: 'pulsetrade_alert_logs_v1',
   PORTFOLIO: 'pulsetrade_portfolio_v1',
   SETTINGS: 'pulsetrade_settings_v1',
+  WORKSPACE: 'pulsetrade_workspace_v1',
 };
 
 export const DEFAULT_WATCHLIST = [
@@ -23,7 +24,9 @@ export const DEFAULT_WATCHLIST = [
   { symbol: 'TSLA',      name: 'Tesla 特斯拉', market: 'US' },
 ];
 
-const KNOWN_US_ETFS = new Set(['QQQ', 'SPY', 'VOO', 'VT', 'VTI', 'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'DIA', 'IWM', 'ARKK', 'SMH', 'TLT']);
+const KNOWN_US_ETFS = new Set([
+  'QQQ', 'SPY', 'VOO', 'VT', 'VTI', 'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'DIA', 'IWM', 'ARKK', 'SMH', 'TLT',
+]);
 
 export function inferMarketCategory(symbol, fallback = 'US') {
   const s = String(symbol || '').toUpperCase();
@@ -38,6 +41,18 @@ export const DEFAULT_SETTINGS = {
   refreshSec: 10,
   soundEnabled: true,
   usdTwd: 32.5,
+};
+
+export const DEFAULT_WORKSPACE = {
+  view: 'terminal',        // 'terminal' | 'alerts' | 'portfolio'
+  detailTab: 'chart',      // 'chart' | 'advisor' | 'earnings' | 'news'
+  mobileTab: 'chart',      // 'chart' | 'watchlist' | 'alerts' | 'portfolio'
+  activeSymbol: 'TXF:NIGHT',
+  interval: '1m',
+  symbolIntervals: {},     // remembers last-used timeframe per symbol
+  marketFilter: 'ALL',
+  modalCategory: 'ALL',
+  overlays: { ma: true, bb: true, volume: true, rsi: true, macd: true },
 };
 
 function readJson(key, fallback) {
@@ -99,15 +114,39 @@ export const store = {
     writeJson(KEYS.SETTINGS, settings);
   },
 
+  getWorkspace() {
+    const saved = readJson(KEYS.WORKSPACE, {}) || {};
+    return {
+      ...DEFAULT_WORKSPACE,
+      ...saved,
+      overlays: { ...DEFAULT_WORKSPACE.overlays, ...(saved.overlays || {}) },
+      symbolIntervals: { ...(saved.symbolIntervals || {}) },
+    };
+  },
+  saveWorkspace(ws) {
+    writeJson(KEYS.WORKSPACE, {
+      view: ws.view,
+      detailTab: ws.detailTab,
+      mobileTab: ws.mobileTab,
+      activeSymbol: ws.activeSymbol,
+      interval: ws.interval,
+      symbolIntervals: ws.symbolIntervals || {},
+      marketFilter: ws.marketFilter,
+      modalCategory: ws.modalCategory,
+      overlays: ws.overlays,
+    });
+  },
+
   exportBackup() {
     return JSON.stringify(
       {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         watchlist: this.getWatchlist(),
         alerts: this.getAlerts(),
         portfolio: this.getPortfolio(),
         settings: this.getSettings(),
+        workspace: this.getWorkspace(),
       },
       null,
       2
@@ -121,6 +160,9 @@ export const store = {
     if (Array.isArray(data.portfolio)) this.savePortfolio(data.portfolio);
     if (data.settings && typeof data.settings === 'object') {
       this.saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+    }
+    if (data.workspace && typeof data.workspace === 'object') {
+      this.saveWorkspace({ ...DEFAULT_WORKSPACE, ...data.workspace });
     }
   },
 };

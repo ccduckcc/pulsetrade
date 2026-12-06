@@ -2,7 +2,7 @@ import { getQuotes } from './_lib/market.js';
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 's-maxage=3, stale-while-revalidate=5');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
 
   const raw = req.query?.symbols || '';
   const symbols = String(raw)

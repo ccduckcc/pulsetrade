@@ -3,6 +3,7 @@ import quoteHandler from './api/quote.js';
 import historyHandler from './api/history.js';
 import searchHandler from './api/search.js';
 import newsHandler from './api/news.js';
+import earningsHandler from './api/earnings.js';
 
 function vercelApiDevPlugin() {
   const routes = {
@@ -10,6 +11,7 @@ function vercelApiDevPlugin() {
     '/api/history': historyHandler,
     '/api/search': searchHandler,
     '/api/news': newsHandler,
+    '/api/earnings': earningsHandler,
   };
 
   return {

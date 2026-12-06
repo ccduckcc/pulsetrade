@@ -50,36 +50,59 @@ const FUTURES_MULTIPLIER = {
   'EXF:DAY': 4000,
 };
 
-// Application State
+// Restore saved workspace & settings across reloads / app updates
+const savedWorkspace = store.getWorkspace();
+
 const state = {
-  view: 'terminal',       // 'terminal' | 'alerts' | 'portfolio'
-  detailTab: 'chart',     // 'chart' | 'advisor' | 'news'
-  mobileTab: 'chart',     // 'chart' | 'watchlist' | 'alerts' | 'portfolio'
-  activeSymbol: 'TXF:NIGHT',
-  interval: '1m',
-  marketFilter: 'ALL',
-  modalCategory: 'ALL',
+  view: savedWorkspace.view || 'terminal',
+  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'advisor' | 'earnings' | 'news'
+  mobileTab: savedWorkspace.mobileTab || 'chart',
+  activeSymbol: savedWorkspace.activeSymbol || 'TXF:NIGHT',
+  interval: savedWorkspace.interval || '1m',
+  symbolIntervals: savedWorkspace.symbolIntervals || {},
+  marketFilter: savedWorkspace.marketFilter || 'ALL',
+  modalCategory: savedWorkspace.modalCategory || 'ALL',
+  overlays: { ...savedWorkspace.overlays },
   watchlist: store.getWatchlist(),
   alerts: store.getAlerts(),
   alertLogs: store.getAlertLogs(),
   portfolio: store.getPortfolio(),
   settings: store.getSettings(),
-  overlays: { ma: true, bb: true, volume: true, rsi: true, macd: true },
   quotes: {},
   history: null,
   indicators: null,
   signal: null,
   newsData: null,
+  earningsData: null,
   loadingQuotes: false,
   loadingChart: false,
   loadingNews: false,
+  loadingEarnings: false,
   lastUpdated: null,
   deferredInstallPrompt: null,
+  editingPortfolioId: null,
 };
 
 let chartPanel = null;
 let refreshTimer = null;
 let searchDebounce = null;
+let alertsViewMounted = false;
+let portfolioViewMounted = false;
+
+function persistWorkspace() {
+  store.saveWorkspace(state);
+}
+
+// Always-fresh fetch helper (never serves browser/SW cached market data)
+async function fetchLiveJson(url) {
+  const sep = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${sep}_t=${Date.now()}`, {
+    cache: 'no-store',
+    headers: { 'Cache-Control': 'no-cache' },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
 
 // Formatting helpers
 function fmtPrice(v, digits = 2) {
@@ -112,9 +135,9 @@ function fmtRelTime(ts) {
   const diffHr = Math.floor(diffMin / 60);
   if (diffHr < 24) return `${diffHr} 小時前`;
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 7) return `${diffDay} 天前`;
+  if (diffDay < 14) return `${diffDay} 天前`;
   const d = new Date(ts);
-  return `${d.getMonth() + 1}/${d.getDate()}`;
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 function dirClass(v) {
@@ -143,6 +166,115 @@ function showToast(title, body, type = 'alert') {
     el.style.transition = 'opacity 0.25s';
     setTimeout(() => el.remove(), 260);
   }, 5500);
+}
+
+// Resolve user-typed stock input (Chinese name, bare 4-digit TW code, or ticker) to exact symbol
+async function resolveUserSymbolInput(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) return null;
+  const upper = text.toUpperCase();
+
+  // Already a known symbol in watchlist or standard format
+  if (
+    upper.includes(':NIGHT') ||
+    upper.includes(':DAY') ||
+    upper.endsWith('.TW') ||
+    upper.endsWith('.TWO') ||
+    upper.startsWith('^')
+  ) {
+    return { symbol: upper, name: state.quotes[upper]?.name || upper };
+  }
+
+  // Try searching backend (handles Chinese names like 台積電/國巨, 4-digit codes like 2330, and US tickers)
+  try {
+    const data = await fetchLiveJson(`/api/search?q=${encodeURIComponent(text)}`);
+    const results = data.results || [];
+    if (results.length) {
+      // Exact code or symbol match first
+      const exact = results.find(
+        r =>
+          r.symbol.toUpperCase() === upper ||
+          r.symbol.toUpperCase() === `${upper}.TW` ||
+          r.symbol.toUpperCase() === `${upper}.TWO` ||
+          r.name === text
+      );
+      const picked = exact || results[0];
+      return { symbol: picked.symbol.toUpperCase(), name: picked.name };
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // Fallback: 4-6 digit code -> .TW
+  if (/^\d{4,6}[A-Z]?$/.test(upper)) {
+    return { symbol: `${upper}.TW`, name: `${upper}.TW` };
+  }
+  return { symbol: upper, name: upper };
+}
+
+// Bind live Chinese/code symbol autocomplete to any form input
+function attachSymbolAutocomplete(inputEl, dropdownEl, onPick) {
+  let timer = null;
+  const close = () => {
+    dropdownEl.style.display = 'none';
+  };
+
+  const runSearch = async q => {
+    try {
+      const data = await fetchLiveJson(`/api/search?q=${encodeURIComponent(q)}`);
+      const results = (data.results || []).slice(0, 8);
+      if (!results.length) {
+        close();
+        return;
+      }
+      dropdownEl.innerHTML = results
+        .map(
+          r => `
+          <button type="button" class="ac-item" data-ac-sym="${escHtml(r.symbol)}" data-ac-name="${escHtml(r.name)}">
+            <div>
+              <div style="font-weight:700;font-size:14px">${escHtml(r.name)}</div>
+              <div class="mono text-muted" style="font-size:12px">${escHtml(r.symbol)} · ${escHtml(r.exchange || r.market)}</div>
+            </div>
+            <span class="session-tag">選擇</span>
+          </button>
+        `
+        )
+        .join('');
+      dropdownEl.style.display = 'block';
+
+      dropdownEl.querySelectorAll('[data-ac-sym]').forEach(btn => {
+        btn.addEventListener('mousedown', e => {
+          e.preventDefault(); // prevent blur before click
+          const sym = btn.dataset.acSym;
+          const name = btn.dataset.acName;
+          inputEl.value = sym;
+          inputEl.dataset.resolvedName = name;
+          close();
+          if (onPick) onPick(sym, name);
+        });
+      });
+    } catch {
+      close();
+    }
+  };
+
+  inputEl.addEventListener('input', () => {
+    clearTimeout(timer);
+    delete inputEl.dataset.resolvedName;
+    const q = inputEl.value.trim();
+    timer = setTimeout(() => runSearch(q), 180);
+  });
+
+  inputEl.addEventListener('focus', () => {
+    const q = inputEl.value.trim();
+    if (!q || /[\u4e00-\u9fff]/.test(q) || /^\d{2,6}$/.test(q)) {
+      runSearch(q);
+    }
+  });
+
+  inputEl.addEventListener('blur', () => {
+    setTimeout(close, 160);
+  });
 }
 
 // Detect real-time price/volume market anomalies for the active symbol
@@ -244,9 +376,7 @@ async function fetchQuotes() {
   updateLiveIndicator();
 
   try {
-    const res = await fetch(`/api/quote?symbols=${encodeURIComponent(symbols.join(','))}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = await fetchLiveJson(`/api/quote?symbols=${encodeURIComponent(symbols.join(','))}`);
     if (data?.quotes) {
       state.quotes = { ...state.quotes, ...data.quotes };
       state.lastUpdated = new Date();
@@ -261,19 +391,21 @@ async function fetchQuotes() {
     renderWatchlist();
     renderQuoteHero();
     renderEventBanner();
-    if (state.view === 'alerts') renderAlertsView();
-    if (state.view === 'portfolio') renderPortfolioView();
+    // Non-destructive updates: NEVER re-create form inputs while user is typing!
+    if (state.view === 'alerts' && alertsViewMounted) updateAlertsData();
+    if (state.view === 'portfolio' && portfolioViewMounted) updatePortfolioData();
     if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel();
   }
 }
 
 async function fetchHistory(symbol = state.activeSymbol, interval = state.interval) {
   state.loadingChart = true;
-  renderChartStatus('載入 K 線與技術指標中...');
+  renderChartStatus('載入最新 K 線與技術指標中...');
 
   try {
-    const res = await fetch(`/api/history?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`);
-    const data = await res.json();
+    const data = await fetchLiveJson(
+      `/api/history?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}`
+    );
     if (symbol !== state.activeSymbol || interval !== state.interval) return;
 
     state.history = data;
@@ -293,7 +425,9 @@ async function fetchHistory(symbol = state.activeSymbol, interval = state.interv
     }
 
     renderChartLegend(null);
-    renderChartNote(data.referenceNote || (bars.length ? '' : `暫無 ${symbol} (${interval}) K 線資料，請切換週期或稍後重試。`));
+    renderChartNote(
+      data.referenceNote || (bars.length ? '' : `暫無 ${symbol} (${interval}) K 線資料，請切換週期或稍後重試。`)
+    );
     renderDetailTabBadges();
     renderAdvisorPanel();
     renderEventBanner();
@@ -316,8 +450,9 @@ async function fetchNews(symbol = state.activeSymbol) {
   const name = q?.name || watchMeta?.name || '';
 
   try {
-    const res = await fetch(`/api/news?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`);
-    const data = await res.json();
+    const data = await fetchLiveJson(
+      `/api/news?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`
+    );
     if (symbol !== state.activeSymbol) return;
     state.newsData = data;
   } catch (err) {
@@ -330,6 +465,33 @@ async function fetchNews(symbol = state.activeSymbol) {
     renderDetailTabBadges();
     renderEventBanner();
     renderNewsPanel();
+  }
+}
+
+async function fetchEarnings(symbol = state.activeSymbol) {
+  state.loadingEarnings = true;
+  state.earningsData = null;
+  if (state.detailTab === 'earnings') renderEarningsPanel();
+
+  const q = state.quotes[symbol];
+  const watchMeta = state.watchlist.find(w => w.symbol === symbol);
+  const name = q?.name || watchMeta?.name || '';
+
+  try {
+    const data = await fetchLiveJson(
+      `/api/earnings?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`
+    );
+    if (symbol !== state.activeSymbol) return;
+    state.earningsData = data;
+  } catch (err) {
+    console.warn('fetchEarnings error:', err);
+    if (symbol === state.activeSymbol) {
+      state.earningsData = { symbol, grouped: [], briefings: [], error: err.message };
+    }
+  } finally {
+    state.loadingEarnings = false;
+    renderDetailTabBadges();
+    renderEarningsPanel();
   }
 }
 
@@ -387,6 +549,7 @@ function restartPolling() {
   const sec = Number(state.settings.refreshSec);
   if (sec > 0) {
     refreshTimer = setInterval(() => {
+      if (document.hidden) return;
       fetchQuotes();
       if (state.view === 'terminal' && state.detailTab === 'chart' && ['1m', '5m', '15m'].includes(state.interval)) {
         fetchHistory();
@@ -395,7 +558,7 @@ function restartPolling() {
   }
 }
 
-// Initial Shell Skeleton
+// Initial Shell Skeleton (restores all persisted user preferences!)
 function mountShell() {
   document.documentElement.dataset.colorMode = state.settings.colorMode;
 
@@ -411,9 +574,9 @@ function mountShell() {
           </div>
 
           <nav class="nav-tabs" aria-label="主導覽">
-            <button class="nav-tab active" data-nav="terminal" id="nav-terminal">行情看盤</button>
-            <button class="nav-tab" data-nav="alerts" id="nav-alerts">到價警示 <span class="badge-count" id="alert-badge">0</span></button>
-            <button class="nav-tab" data-nav="portfolio" id="nav-portfolio">持股損益</button>
+            <button class="nav-tab ${state.view === 'terminal' ? 'active' : ''}" data-nav="terminal" id="nav-terminal">行情看盤</button>
+            <button class="nav-tab ${state.view === 'alerts' ? 'active' : ''}" data-nav="alerts" id="nav-alerts">到價警示 <span class="badge-count" id="alert-badge">0</span></button>
+            <button class="nav-tab ${state.view === 'portfolio' ? 'active' : ''}" data-nav="portfolio" id="nav-portfolio">持股損益</button>
           </nav>
 
           <div class="topbar-actions">
@@ -429,7 +592,7 @@ function mountShell() {
               <option value="30" ${state.settings.refreshSec == 30 ? 'selected' : ''}>30秒更新</option>
               <option value="0" ${state.settings.refreshSec == 0 ? 'selected' : ''}>手動更新</option>
             </select>
-            <button class="ctrl-btn" id="btn-refresh" title="立即重新整理">
+            <button class="ctrl-btn" id="btn-refresh" title="立即重新抓最新資料">
               <span class="live-dot" id="live-dot"></span>
               <span id="last-updated-text" class="mono">同步中</span>
             </button>
@@ -463,9 +626,10 @@ function mountShell() {
 
               <!-- Categorized Workspace Sub-Tabs -->
               <div class="detail-tabs" id="detail-tabs">
-                <button class="detail-tab active" data-dtab="chart">📈 K 線圖表</button>
-                <button class="detail-tab" data-dtab="advisor">🎯 買賣建議 <span class="badge-count" id="badge-advisor">--</span></button>
-                <button class="detail-tab" data-dtab="news">📰 新聞與重大事件 <span class="badge-count" id="badge-events">0</span></button>
+                <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線圖表</button>
+                <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 買賣建議 <span class="badge-count" id="badge-advisor">--</span></button>
+                <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說會重點 <span class="badge-count" id="badge-earnings">0</span></button>
+                <button class="detail-tab ${state.detailTab === 'news' ? 'active' : ''}" data-dtab="news">📰 新聞與重大事件 <span class="badge-count" id="badge-events">0</span></button>
               </div>
 
               <!-- Sub-Tab 1: K-Line Chart -->
@@ -475,11 +639,11 @@ function mountShell() {
                     ${TIMEFRAMES.map(tf => `<button class="tf-btn ${tf.id === state.interval ? 'active' : ''}" data-tf="${tf.id}">${tf.label}</button>`).join('')}
                   </div>
                   <div class="overlay-group" id="overlay-group">
-                    <button class="ind-btn active" data-ind="ma">MA 均線</button>
-                    <button class="ind-btn active" data-ind="bb">布林通道</button>
-                    <button class="ind-btn active" data-ind="volume">成交量</button>
-                    <button class="ind-btn active" data-ind="rsi">RSI</button>
-                    <button class="ind-btn active" data-ind="macd">MACD</button>
+                    <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA 均線</button>
+                    <button class="ind-btn ${state.overlays.bb ? 'active' : ''}" data-ind="bb">布林通道</button>
+                    <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
+                    <button class="ind-btn ${state.overlays.rsi ? 'active' : ''}" data-ind="rsi">RSI</button>
+                    <button class="ind-btn ${state.overlays.macd ? 'active' : ''}" data-ind="macd">MACD</button>
                   </div>
                 </div>
 
@@ -488,11 +652,11 @@ function mountShell() {
 
                 <div class="chart-stack">
                   <div id="chart-main"></div>
-                  <div class="subchart-wrap" id="wrap-rsi">
+                  <div class="subchart-wrap ${state.overlays.rsi ? '' : 'hidden'}" id="wrap-rsi">
                     <span class="subchart-label" id="label-rsi">RSI(14)</span>
                     <div id="chart-rsi"></div>
                   </div>
-                  <div class="subchart-wrap" id="wrap-macd">
+                  <div class="subchart-wrap ${state.overlays.macd ? '' : 'hidden'}" id="wrap-macd">
                     <span class="subchart-label" id="label-macd">MACD(12, 26, 9)</span>
                     <div id="chart-macd"></div>
                   </div>
@@ -502,7 +666,10 @@ function mountShell() {
               <!-- Sub-Tab 2: Buy/Sell Signal Advisor -->
               <div id="dtab-advisor" style="display:none"></div>
 
-              <!-- Sub-Tab 3: News & Major Price-Impacting Events -->
+              <!-- Sub-Tab 3: Earnings Call Summary (法說會重點整理) -->
+              <div id="dtab-earnings" style="display:none"></div>
+
+              <!-- Sub-Tab 4: News & Major Price-Impacting Events -->
               <div id="dtab-news" style="display:none"></div>
             </div>
           </div>
@@ -517,10 +684,10 @@ function mountShell() {
 
       <!-- Mobile Bottom Navigation -->
       <nav class="mobile-nav" aria-label="行動導覽">
-        <button class="mobile-nav-btn active" data-mob="chart">📈<span>看盤</span></button>
-        <button class="mobile-nav-btn" data-mob="watchlist">⭐<span>自選</span></button>
-        <button class="mobile-nav-btn" data-mob="alerts">🔔<span>警示</span></button>
-        <button class="mobile-nav-btn" data-mob="portfolio">💼<span>持股</span></button>
+        <button class="mobile-nav-btn ${state.mobileTab === 'chart' ? 'active' : ''}" data-mob="chart">📈<span>看盤</span></button>
+        <button class="mobile-nav-btn ${state.mobileTab === 'watchlist' ? 'active' : ''}" data-mob="watchlist">⭐<span>自選</span></button>
+        <button class="mobile-nav-btn ${state.mobileTab === 'alerts' ? 'active' : ''}" data-mob="alerts">🔔<span>警示</span></button>
+        <button class="mobile-nav-btn ${state.mobileTab === 'portfolio' ? 'active' : ''}" data-mob="portfolio">💼<span>持股</span></button>
       </nav>
 
       <div class="toast-stack" id="toast-stack"></div>
@@ -559,12 +726,21 @@ function mountShell() {
     onCrosshair: point => renderChartLegend(point),
   });
   chartPanel.setColorMode(state.settings.colorMode);
+  chartPanel.setOverlays(state.overlays);
 
   bindGlobalEvents();
   updateAlertBadge();
   renderTickerStrip();
   renderWatchlist();
   renderQuoteHero();
+
+  // Restore saved view, detail tab, and mobile tab immediately
+  switchDetailTab(state.detailTab, false);
+  if (window.innerWidth <= 960) {
+    switchMobileTab(state.mobileTab, false);
+  } else {
+    switchView(state.view, false);
+  }
 }
 
 function bindGlobalEvents() {
@@ -576,7 +752,7 @@ function bindGlobalEvents() {
     btn.addEventListener('click', () => switchMobileTab(btn.dataset.mob));
   });
 
-  // Detail sub-tabs (K-Line / Advisor / News & Major Events)
+  // Detail sub-tabs
   document.getElementById('detail-tabs').addEventListener('click', e => {
     const btn = e.target.closest('[data-dtab]');
     if (!btn) return;
@@ -600,11 +776,23 @@ function bindGlobalEvents() {
     restartPolling();
   });
 
-  // Manual refresh
+  // Manual refresh (force live re-fetch of everything)
   document.getElementById('btn-refresh').addEventListener('click', () => {
     fetchQuotes();
     fetchHistory();
     fetchNews();
+    fetchEarnings();
+    showToast('已更新', '正在同步最新即時報價、K 線、法說會與新聞', 'info');
+  });
+
+  // Auto-refresh immediately when returning to the PWA from background
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      fetchQuotes();
+      if (state.view === 'terminal' && state.detailTab === 'chart') {
+        fetchHistory();
+      }
+    }
   });
 
   // Watchlist category filter pills
@@ -612,29 +800,33 @@ function bindGlobalEvents() {
     const btn = e.target.closest('[data-filter]');
     if (!btn) return;
     state.marketFilter = btn.dataset.filter;
+    persistWorkspace();
     document.querySelectorAll('#market-filters .filter-pill').forEach(b =>
       b.classList.toggle('active', b === btn)
     );
     renderWatchlist();
   });
 
-  // Timeframe buttons
+  // Timeframe buttons (remembered per symbol AND globally!)
   document.getElementById('tf-group').addEventListener('click', e => {
     const btn = e.target.closest('[data-tf]');
     if (!btn) return;
     state.interval = btn.dataset.tf;
+    state.symbolIntervals[state.activeSymbol] = state.interval;
+    persistWorkspace();
     document.querySelectorAll('#tf-group .tf-btn').forEach(b =>
       b.classList.toggle('active', b === btn)
     );
     fetchHistory();
   });
 
-  // Indicator toggles
+  // Indicator toggles (persisted!)
   document.getElementById('overlay-group').addEventListener('click', e => {
     const btn = e.target.closest('[data-ind]');
     if (!btn) return;
     const key = btn.dataset.ind;
     state.overlays[key] = !state.overlays[key];
+    persistWorkspace();
     btn.classList.toggle('active', state.overlays[key]);
     chartPanel?.setOverlays(state.overlays);
     document.getElementById('wrap-rsi').classList.toggle('hidden', !state.overlays.rsi);
@@ -651,8 +843,7 @@ function bindGlobalEvents() {
     const q = searchInput.value.trim();
     searchDebounce = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-        const data = await res.json();
+        const data = await fetchLiveJson(`/api/search?q=${encodeURIComponent(q)}`);
         renderSearchDropdown(data.results || []);
       } catch {
         dropdown.style.display = 'none';
@@ -662,7 +853,7 @@ function bindGlobalEvents() {
 
   searchInput.addEventListener('focus', () => {
     if (!searchInput.value.trim()) {
-      fetch('/api/search?q=').then(r => r.json()).then(d => renderSearchDropdown(d.results || [])).catch(() => {});
+      fetchLiveJson('/api/search?q=').then(d => renderSearchDropdown(d.results || [])).catch(() => {});
     } else if (dropdown.innerHTML) {
       dropdown.style.display = 'block';
     }
@@ -705,6 +896,7 @@ function bindGlobalEvents() {
     const btn = e.target.closest('[data-mcat]');
     if (!btn) return;
     state.modalCategory = btn.dataset.mcat;
+    persistWorkspace();
     document.querySelectorAll('#modal-cats .filter-pill').forEach(b =>
       b.classList.toggle('active', b === btn)
     );
@@ -735,19 +927,23 @@ function bindGlobalEvents() {
   });
 }
 
-function switchDetailTab(tab) {
+function switchDetailTab(tab, save = true) {
   state.detailTab = tab;
+  if (save) persistWorkspace();
   document.querySelectorAll('#detail-tabs .detail-tab').forEach(b =>
     b.classList.toggle('active', b.dataset.dtab === tab)
   );
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
   document.getElementById('dtab-advisor').style.display = tab === 'advisor' ? '' : 'none';
+  document.getElementById('dtab-earnings').style.display = tab === 'earnings' ? '' : 'none';
   document.getElementById('dtab-news').style.display = tab === 'news' ? '' : 'none';
 
   if (tab === 'chart') {
     setTimeout(() => chartPanel?.resize(), 20);
   } else if (tab === 'advisor') {
     renderAdvisorPanel();
+  } else if (tab === 'earnings') {
+    renderEarningsPanel();
   } else if (tab === 'news') {
     renderNewsPanel();
   }
@@ -791,8 +987,9 @@ async function runModalSearch(q) {
   listEl.innerHTML = `<div class="empty-state">搜尋中...</div>`;
 
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(state.modalCategory)}`);
-    const data = await res.json();
+    const data = await fetchLiveJson(
+      `/api/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(state.modalCategory)}`
+    );
     const results = data.results || [];
 
     const cleanQ = q.trim().toUpperCase();
@@ -851,8 +1048,9 @@ async function runModalSearch(q) {
   }
 }
 
-function switchView(view) {
+function switchView(view, save = true) {
   state.view = view;
+  if (save) persistWorkspace();
   document.querySelectorAll('[data-nav]').forEach(b =>
     b.classList.toggle('active', b.dataset.nav === view)
   );
@@ -863,14 +1061,17 @@ function switchView(view) {
   if (view === 'terminal' && state.detailTab === 'chart') {
     setTimeout(() => chartPanel?.resize(), 20);
   } else if (view === 'alerts') {
-    renderAlertsView();
+    if (!alertsViewMounted) mountAlertsView();
+    updateAlertsData();
   } else if (view === 'portfolio') {
-    renderPortfolioView();
+    if (!portfolioViewMounted) mountPortfolioView();
+    updatePortfolioData();
   }
 }
 
-function switchMobileTab(tab) {
+function switchMobileTab(tab, save = true) {
   state.mobileTab = tab;
+  if (save) persistWorkspace();
   document.querySelectorAll('[data-mob]').forEach(b =>
     b.classList.toggle('active', b.dataset.mob === tab)
   );
@@ -878,18 +1079,18 @@ function switchMobileTab(tab) {
   const mainEl = document.getElementById('main-col');
 
   if (tab === 'chart') {
-    switchView('terminal');
+    switchView('terminal', save);
     watchEl.classList.add('mobile-hidden');
     mainEl.classList.remove('mobile-hidden');
     if (state.detailTab === 'chart') setTimeout(() => chartPanel?.resize(), 20);
   } else if (tab === 'watchlist') {
-    switchView('terminal');
+    switchView('terminal', save);
     watchEl.classList.remove('mobile-hidden');
     mainEl.classList.add('mobile-hidden');
   } else if (tab === 'alerts') {
-    switchView('alerts');
+    switchView('alerts', save);
   } else if (tab === 'portfolio') {
-    switchView('portfolio');
+    switchView('portfolio', save);
   }
 }
 
@@ -901,12 +1102,19 @@ function selectSymbol(symbol, meta) {
     store.saveWatchlist(state.watchlist);
   }
 
-  const isTaifex = symbol.includes(':NIGHT') || symbol.includes(':DAY');
-  if (isTaifex && (state.interval === '1d' || state.interval === '1wk')) {
-    state.interval = '1m';
-  } else if (!isTaifex && state.interval === '1m') {
-    state.interval = '15m';
+  // Restore this symbol's last-used timeframe if remembered, otherwise sensible default
+  if (state.symbolIntervals[symbol]) {
+    state.interval = state.symbolIntervals[symbol];
+  } else {
+    const isTaifex = symbol.includes(':NIGHT') || symbol.includes(':DAY');
+    if (isTaifex && (state.interval === '1d' || state.interval === '1wk')) {
+      state.interval = '1m';
+    } else if (!isTaifex && state.interval === '1m') {
+      state.interval = '15m';
+    }
   }
+  persistWorkspace();
+
   document.querySelectorAll('#tf-group .tf-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.tf === state.interval)
   );
@@ -922,6 +1130,7 @@ function selectSymbol(symbol, meta) {
   renderQuoteHero();
   fetchHistory(symbol, state.interval);
   fetchNews(symbol);
+  fetchEarnings(symbol);
   fetchQuotes();
 }
 
@@ -945,6 +1154,10 @@ function renderDetailTabBadges() {
   const advBadge = document.getElementById('badge-advisor');
   if (advBadge) {
     advBadge.textContent = state.signal?.ready ? state.signal.rating : '--';
+  }
+  const earnBadge = document.getElementById('badge-earnings');
+  if (earnBadge) {
+    earnBadge.textContent = String(state.earningsData?.briefings?.length || 0);
   }
   const marketEvents = detectMarketEvents();
   const newsEvents = state.newsData?.majorEvents || [];
@@ -1096,6 +1309,7 @@ function renderQuoteHero() {
         ${q?.contractName ? `<span class="source-badge">${escHtml(q.contractName)}</span>` : ''}
         ${q?.source ? `<span class="source-badge">${escHtml(q.source)}</span>` : ''}
         ${q?.sessionLabel ? `<span class="session-tag ${sessClass}">${escHtml(q.sessionLabel)}</span>` : ''}
+        ${q?.updatedAtLabel ? `<span class="mono text-muted" style="font-size:12px">報價時間 ${escHtml(q.updatedAtLabel)}</span>` : ''}
       </div>
       <div class="quote-price-row">
         <span class="quote-big-price mono text-${d}">${q ? fmtPrice(q.price) : '--'}</span>
@@ -1108,6 +1322,7 @@ function renderQuoteHero() {
           ${watchMeta ? '✓ 已在自選' : '+ 加入自選'}
         </button>
         <button class="btn-ghost" id="btn-quick-alert">+ 設定到價警示</button>
+        <button class="btn-ghost" id="btn-quick-portfolio">+ 加入持股</button>
       </div>
     </div>
 
@@ -1128,11 +1343,25 @@ function renderQuoteHero() {
   });
 
   document.getElementById('btn-quick-alert')?.addEventListener('click', () => {
-    switchView('alerts');
+    if (window.innerWidth <= 960) switchMobileTab('alerts');
+    else switchView('alerts');
     const symInput = document.getElementById('alert-symbol');
     const targetInput = document.getElementById('alert-target');
     if (symInput) symInput.value = state.activeSymbol;
     if (targetInput && q?.price) targetInput.value = q.price;
+  });
+
+  document.getElementById('btn-quick-portfolio')?.addEventListener('click', () => {
+    if (window.innerWidth <= 960) switchMobileTab('portfolio');
+    else switchView('portfolio');
+    const symInput = document.getElementById('pf-symbol');
+    const costInput = document.getElementById('pf-cost');
+    if (symInput) {
+      symInput.value = state.activeSymbol;
+      symInput.dataset.resolvedName = name;
+    }
+    if (costInput && q?.price) costInput.value = q.price;
+    document.getElementById('pf-qty')?.focus();
   });
 }
 
@@ -1150,7 +1379,6 @@ function renderEventBanner() {
     return;
   }
 
-  // Pick the most urgent event to highlight in the top banner
   const topMarket = marketEvents[0];
   const topNews = newsEvents[0];
   const highlight = topMarket || {
@@ -1305,7 +1533,83 @@ function renderAdvisorPanel() {
   `;
 }
 
-// Sub-Tab 3: News Links & Major Price-Impacting Events
+// Sub-Tab 3: Earnings Call / Investor Conference Summary (法說會重點整理)
+function renderEarningsPanel() {
+  const el = document.getElementById('dtab-earnings');
+  if (!el) return;
+
+  const data = state.earningsData;
+  if (state.loadingEarnings && !data) {
+    el.innerHTML = `<div class="empty-state">正在即時整理法說會重點、財測展望、毛利率與資本支出資訊...</div>`;
+    return;
+  }
+
+  const grouped = data?.grouped || [];
+  const briefings = data?.briefings || [];
+
+  el.innerHTML = `
+    <div class="news-section">
+      <div>
+        <div class="section-subtitle">
+          🎙️ 法說會核心重點分類整理
+          <button type="button" class="btn-ghost" id="btn-reload-earnings" style="margin-left:auto">重新整理法說</button>
+        </div>
+
+        ${grouped.length ? `
+          <div class="earnings-topics-grid">
+            ${grouped.map(g => `
+              <div class="earnings-topic-card">
+                <div class="earnings-topic-head">
+                  <span>${g.icon} ${escHtml(g.label)}</span>
+                  <span class="badge-count">${g.items.length}</span>
+                </div>
+                ${g.items.map(item => `
+                  <a class="earnings-bullet" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                    <div class="earnings-bullet-title">${escHtml(item.title)}</div>
+                    <div class="earnings-bullet-meta">
+                      <span>${escHtml(item.source)}</span>
+                      <span class="mono">${escHtml(fmtRelTime(item.timestamp))} · 原文 ↗</span>
+                    </div>
+                  </a>
+                `).join('')}
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
+            近期暫無此標的之法說會重點整理報導，可切換其他個股或點擊「重新整理法說」。
+          </div>
+        `}
+      </div>
+
+      ${briefings.length ? `
+        <div>
+          <div class="section-subtitle">📑 完整法說會 / 財報會議相關報導</div>
+          <div class="news-list">
+            ${briefings.map(item => `
+              <a class="news-item" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                <div style="flex:1;min-width:0">
+                  <div class="news-title">${escHtml(item.title)}</div>
+                  <div class="news-meta">
+                    <span class="session-tag">${item.topic.icon} ${escHtml(item.topic.label)}</span>
+                    ${item.sentiment ? `<span class="impact-chip ${item.sentiment.impact}">${escHtml(item.sentiment.tag)}</span>` : ''}
+                    <span>${escHtml(item.source)}</span>
+                    <span class="mono">${escHtml(fmtRelTime(item.timestamp))}</span>
+                  </div>
+                </div>
+                <span class="news-link-btn">看整理 ↗</span>
+              </a>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  document.getElementById('btn-reload-earnings')?.addEventListener('click', () => fetchEarnings());
+}
+
+// Sub-Tab 4: News Links & Major Price-Impacting Events
 function renderNewsPanel() {
   const el = document.getElementById('dtab-news');
   if (!el) return;
@@ -1323,7 +1627,6 @@ function renderNewsPanel() {
 
   el.innerHTML = `
     <div class="news-section">
-      <!-- 1. Major Price-Impacting Events -->
       <div>
         <div class="section-subtitle">
           ⚡ 影響股價重大事件告知
@@ -1363,7 +1666,6 @@ function renderNewsPanel() {
         `}
       </div>
 
-      <!-- 2. Latest News Links -->
       <div>
         <div class="section-subtitle">
           📰 最新相關新聞連結（點擊開啟原文）
@@ -1397,26 +1699,28 @@ function renderNewsPanel() {
   document.getElementById('btn-reload-news')?.addEventListener('click', () => fetchNews());
 }
 
-// View 2: Price Alerts
-function renderAlertsView() {
+// =========================================================================
+// View 2: Price Alerts (Form mounted ONCE so live quote refreshes NEVER wipe inputs!)
+// =========================================================================
+function mountAlertsView() {
   const el = document.getElementById('view-alerts');
   if (!el) return;
-  const notifStatus = 'Notification' in window ? Notification.permission : 'unsupported';
+  alertsViewMounted = true;
 
   el.innerHTML = `
     <div class="two-col-view">
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">新增到價警示</div>
-          <button class="btn-ghost" id="btn-sound-toggle">${state.settings.soundEnabled ? '🔔 音效開' : '🔇 靜音'}</button>
+          <button class="btn-ghost" id="btn-sound-toggle" type="button"></button>
         </div>
         <form class="form-body" id="alert-form">
           <div class="form-row">
-            <label class="form-label" for="alert-symbol">標的代碼（支援台股 .TW、美股、TXF:NIGHT）</label>
-            <input class="form-input mono" id="alert-symbol" list="tracked-symbols" value="${escHtml(state.activeSymbol)}" required />
-            <datalist id="tracked-symbols">
-              ${state.watchlist.map(w => `<option value="${escHtml(w.symbol)}">${escHtml(w.name)}</option>`).join('')}
-            </datalist>
+            <label class="form-label" for="alert-symbol">股票 / 期貨（可輸中文股名或代號）</label>
+            <div class="ac-wrap">
+              <input class="form-input" id="alert-symbol" placeholder="如 台積電、2330、NVDA、TXF:NIGHT" value="${escHtml(state.activeSymbol)}" autocomplete="off" required />
+              <div class="ac-dropdown" id="alert-ac-dropdown" style="display:none"></div>
+            </div>
           </div>
           <div class="form-row-2">
             <div class="form-row">
@@ -1429,7 +1733,7 @@ function renderAlertsView() {
             </div>
             <div class="form-row">
               <label class="form-label" for="alert-target">目標價 / 百分比</label>
-              <input class="form-input mono" id="alert-target" type="number" step="any" placeholder="例如 41000" value="${state.quotes[state.activeSymbol]?.price ?? ''}" required />
+              <input class="form-input mono" id="alert-target" type="number" step="any" inputmode="decimal" placeholder="例如 2300" value="${state.quotes[state.activeSymbol]?.price ?? ''}" required />
             </div>
           </div>
           <div class="form-row">
@@ -1437,156 +1741,411 @@ function renderAlertsView() {
             <input class="form-input" id="alert-note" placeholder="例如：突破關鍵壓力、停利提醒" />
           </div>
           <button type="submit" class="btn-primary">建立監控警示</button>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px">
-            <span class="text-muted" style="font-size:13px">瀏覽器推播通知：${notifStatus === 'granted' ? '已啟用' : notifStatus === 'denied' ? '已封鎖' : '未開啟'}</span>
-            ${notifStatus !== 'granted' && notifStatus !== 'unsupported'
-              ? `<button type="button" class="btn-ghost" id="btn-req-notif">開啟系統推播</button>`
-              : ''}
-          </div>
+          <div id="alert-notif-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px"></div>
         </form>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:18px">
         <div class="panel">
           <div class="panel-header">
-            <div class="panel-title">警示清單（監控中 ${state.alerts.filter(a => a.active).length} 筆）</div>
+            <div class="panel-title">警示清單（監控中 <span id="alerts-active-count">0</span> 筆）</div>
           </div>
-          <div class="table-wrap">
-            ${state.alerts.length ? `
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>標的</th>
-                    <th>條件</th>
-                    <th class="num-col">目標值</th>
-                    <th class="num-col">現價</th>
-                    <th>狀態</th>
-                    <th class="num-col">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${state.alerts.map(a => {
-                    const q = state.quotes[a.symbol];
-                    const condLabel = a.condition === 'above' ? '價格 ≥' : a.condition === 'below' ? '價格 ≤' : '漲跌幅 ≥ ±';
-                    return `
-                      <tr>
-                        <td>
-                          <div style="font-weight:700">${escHtml(q?.name || a.symbol)}</div>
-                          <div class="mono text-muted" style="font-size:12px">${escHtml(a.symbol)}${a.note ? ` · ${escHtml(a.note)}` : ''}</div>
-                        </td>
-                        <td>${condLabel}</td>
-                        <td class="num-col mono">${fmtPrice(a.target)}${a.condition === 'change_pct' ? '%' : ''}</td>
-                        <td class="num-col mono">${q ? fmtPrice(q.price) : '--'}</td>
-                        <td>
-                          <span class="session-tag ${a.active ? 'live' : 'night'}">${a.active ? '監控中' : '已觸發'}</span>
-                        </td>
-                        <td class="num-col">
-                          ${!a.active ? `<button class="btn-ghost" data-rearm="${escHtml(a.id)}">重啟</button>` : ''}
-                          <button class="btn-danger-ghost" data-del-alert="${escHtml(a.id)}">刪除</button>
-                        </td>
-                      </tr>
-                    `;
-                  }).join('')}
-                </tbody>
-              </table>
-            ` : `<div class="empty-state">尚未設定任何到價警示。左側表單可快速建立即時監控提醒。</div>`}
-          </div>
+          <div class="table-wrap" id="alerts-list-wrap"></div>
         </div>
 
         <div class="panel">
           <div class="panel-header">
             <div class="panel-title">近期觸發紀錄</div>
-            ${state.alertLogs.length ? `<button class="btn-ghost" id="btn-clear-logs">清除紀錄</button>` : ''}
+            <button class="btn-ghost" id="btn-clear-logs" type="button" style="display:none">清除紀錄</button>
           </div>
-          ${state.alertLogs.length ? `
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>時間</th><th>標的</th><th>觸發內容</th></tr></thead>
-                <tbody>
-                  ${state.alertLogs.slice(0, 15).map(log => `
-                    <tr>
-                      <td class="mono text-muted">${escHtml(log.time)}</td>
-                      <td style="font-weight:700">${escHtml(log.name)} <span class="mono text-muted">${escHtml(log.symbol)}</span></td>
-                      <td>${escHtml(log.message)}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
-            </div>
-          ` : `<div class="empty-state">目前尚無觸發紀錄。</div>`}
+          <div id="alerts-logs-wrap"></div>
         </div>
       </div>
     </div>
   `;
 
-  document.getElementById('btn-sound-toggle')?.addEventListener('click', () => {
+  attachSymbolAutocomplete(
+    document.getElementById('alert-symbol'),
+    document.getElementById('alert-ac-dropdown'),
+    sym => {
+      const q = state.quotes[sym];
+      if (q?.price) document.getElementById('alert-target').value = q.price;
+    }
+  );
+
+  document.getElementById('btn-sound-toggle').addEventListener('click', () => {
     state.settings.soundEnabled = !state.settings.soundEnabled;
     store.saveSettings(state.settings);
     if (state.settings.soundEnabled) playAlertChime();
-    renderAlertsView();
+    updateAlertsData();
   });
 
-  document.getElementById('btn-req-notif')?.addEventListener('click', async () => {
-    await requestNotificationPermission();
-    renderAlertsView();
+  document.getElementById('btn-clear-logs').addEventListener('click', () => {
+    state.alertLogs = [];
+    store.saveAlertLogs([]);
+    updateAlertsData();
   });
 
-  document.getElementById('alert-form')?.addEventListener('submit', e => {
+  document.getElementById('alert-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const symbol = document.getElementById('alert-symbol').value.trim().toUpperCase();
+    const symInput = document.getElementById('alert-symbol');
+    const targetInput = document.getElementById('alert-target');
+    const noteInput = document.getElementById('alert-note');
     const condition = document.getElementById('alert-condition').value;
-    const target = Number(document.getElementById('alert-target').value);
-    const note = document.getElementById('alert-note').value.trim();
-    if (!symbol || !Number.isFinite(target)) return;
+    const target = Number(targetInput.value);
+
+    if (!symInput.value.trim() || !Number.isFinite(target)) {
+      showToast('輸入錯誤', '請輸入有效的標的與目標數值', 'alert');
+      return;
+    }
+
+    const resolved = await resolveUserSymbolInput(symInput.value);
+    if (!resolved) return;
 
     state.alerts.unshift({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      symbol,
+      symbol: resolved.symbol,
+      name: symInput.dataset.resolvedName || resolved.name,
       condition,
       target,
-      note,
+      note: noteInput.value.trim(),
       active: true,
       createdAt: new Date().toISOString(),
     });
     store.saveAlerts(state.alerts);
     updateAlertBadge();
-    showToast('已建立警示', `${symbol} 目標 ${target}`, 'info');
+    noteInput.value = '';
+    showToast('已建立警示', `${resolved.name} (${resolved.symbol}) 目標 ${target}`, 'info');
+    updateAlertsData();
     fetchQuotes();
-    renderAlertsView();
-  });
-
-  el.querySelectorAll('[data-rearm]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const target = state.alerts.find(a => a.id === btn.dataset.rearm);
-      if (target) {
-        target.active = true;
-        store.saveAlerts(state.alerts);
-        updateAlertBadge();
-        renderAlertsView();
-      }
-    });
-  });
-
-  el.querySelectorAll('[data-del-alert]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.alerts = state.alerts.filter(a => a.id !== btn.dataset.delAlert);
-      store.saveAlerts(state.alerts);
-      updateAlertBadge();
-      renderAlertsView();
-    });
-  });
-
-  document.getElementById('btn-clear-logs')?.addEventListener('click', () => {
-    state.alertLogs = [];
-    store.saveAlertLogs([]);
-    renderAlertsView();
   });
 }
 
-// View 3: Portfolio & P&L
-function renderPortfolioView() {
+function updateAlertsData() {
+  if (!alertsViewMounted) return;
+
+  const soundBtn = document.getElementById('btn-sound-toggle');
+  if (soundBtn) soundBtn.textContent = state.settings.soundEnabled ? '🔔 音效開' : '🔇 靜音';
+
+  const notifRow = document.getElementById('alert-notif-row');
+  if (notifRow) {
+    const notifStatus = 'Notification' in window ? Notification.permission : 'unsupported';
+    notifRow.innerHTML = `
+      <span class="text-muted" style="font-size:13px">瀏覽器推播通知：${notifStatus === 'granted' ? '已啟用' : notifStatus === 'denied' ? '已封鎖' : '未開啟'}</span>
+      ${notifStatus !== 'granted' && notifStatus !== 'unsupported'
+        ? `<button type="button" class="btn-ghost" id="btn-req-notif">開啟系統推播</button>`
+        : ''}
+    `;
+    document.getElementById('btn-req-notif')?.addEventListener('click', async () => {
+      await requestNotificationPermission();
+      updateAlertsData();
+    });
+  }
+
+  const activeCnt = document.getElementById('alerts-active-count');
+  if (activeCnt) activeCnt.textContent = String(state.alerts.filter(a => a.active).length);
+
+  const listWrap = document.getElementById('alerts-list-wrap');
+  if (listWrap) {
+    listWrap.innerHTML = state.alerts.length
+      ? `
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>標的</th>
+              <th>條件</th>
+              <th class="num-col">目標值</th>
+              <th class="num-col">現價</th>
+              <th>狀態</th>
+              <th class="num-col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.alerts.map(a => {
+              const q = state.quotes[a.symbol];
+              const condLabel = a.condition === 'above' ? '價格 ≥' : a.condition === 'below' ? '價格 ≤' : '漲跌幅 ≥ ±';
+              return `
+                <tr>
+                  <td>
+                    <div style="font-weight:700">${escHtml(q?.name || a.name || a.symbol)}</div>
+                    <div class="mono text-muted" style="font-size:12px">${escHtml(a.symbol)}${a.note ? ` · ${escHtml(a.note)}` : ''}</div>
+                  </td>
+                  <td>${condLabel}</td>
+                  <td class="num-col mono">${fmtPrice(a.target)}${a.condition === 'change_pct' ? '%' : ''}</td>
+                  <td class="num-col mono">${q ? fmtPrice(q.price) : '--'}</td>
+                  <td><span class="session-tag ${a.active ? 'live' : 'night'}">${a.active ? '監控中' : '已觸發'}</span></td>
+                  <td class="num-col">
+                    ${!a.active ? `<button class="btn-ghost" data-rearm="${escHtml(a.id)}">重啟</button>` : ''}
+                    <button class="btn-danger-ghost" data-del-alert="${escHtml(a.id)}">刪除</button>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      `
+      : `<div class="empty-state">尚未設定任何到價警示。左側表單可快速建立即時監控提醒。</div>`;
+
+    listWrap.querySelectorAll('[data-rearm]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = state.alerts.find(a => a.id === btn.dataset.rearm);
+        if (target) {
+          target.active = true;
+          store.saveAlerts(state.alerts);
+          updateAlertBadge();
+          updateAlertsData();
+        }
+      });
+    });
+
+    listWrap.querySelectorAll('[data-del-alert]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.alerts = state.alerts.filter(a => a.id !== btn.dataset.delAlert);
+        store.saveAlerts(state.alerts);
+        updateAlertBadge();
+        updateAlertsData();
+      });
+    });
+  }
+
+  const clearBtn = document.getElementById('btn-clear-logs');
+  if (clearBtn) clearBtn.style.display = state.alertLogs.length ? '' : 'none';
+
+  const logsWrap = document.getElementById('alerts-logs-wrap');
+  if (logsWrap) {
+    logsWrap.innerHTML = state.alertLogs.length
+      ? `
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>時間</th><th>標的</th><th>觸發內容</th></tr></thead>
+            <tbody>
+              ${state.alertLogs.slice(0, 15).map(log => `
+                <tr>
+                  <td class="mono text-muted">${escHtml(log.time)}</td>
+                  <td style="font-weight:700">${escHtml(log.name)} <span class="mono text-muted">${escHtml(log.symbol)}</span></td>
+                  <td>${escHtml(log.message)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `
+      : `<div class="empty-state">目前尚無觸發紀錄。</div>`;
+  }
+}
+
+// =========================================================================
+// View 3: Portfolio & P&L (Form mounted ONCE — typing is NEVER interrupted!)
+// =========================================================================
+function mountPortfolioView() {
   const el = document.getElementById('view-portfolio');
   if (!el) return;
+  portfolioViewMounted = true;
+  const fx = Number(state.settings.usdTwd) || 32.5;
+
+  el.innerHTML = `
+    <div class="kpi-grid" id="portfolio-kpis"></div>
+
+    <div class="two-col-view">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title" id="pf-form-title">新增持股 / 期貨部位</div>
+          <button type="button" class="btn-ghost" id="btn-pf-cancel-edit" style="display:none">取消編輯</button>
+        </div>
+        <form class="form-body" id="portfolio-form">
+          <div class="form-row">
+            <label class="form-label" for="pf-symbol">個股 / 期貨（可輸中文股名或代號，如 台積電、2330、NVDA）</label>
+            <div class="ac-wrap">
+              <input class="form-input" id="pf-symbol" placeholder="輸入中文股名或代號（如 2330、台積電、NVDA）" autocomplete="off" required />
+              <div class="ac-dropdown" id="pf-ac-dropdown" style="display:none"></div>
+            </div>
+            <div class="form-hint-row">
+              <span id="pf-symbol-hint">選擇股票後會自動帶入現價參考</span>
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-row">
+              <label class="form-label" for="pf-side">方向</label>
+              <select class="form-select" id="pf-side">
+                <option value="LONG">做多 (買進)</option>
+                <option value="SHORT">做空 (期貨/放空)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label class="form-label" for="pf-qty">股數 / 口數</label>
+              <input class="form-input mono" id="pf-qty" type="number" step="any" min="0.0001" inputmode="decimal" placeholder="1000 或 1" required />
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="form-label" for="pf-cost">平均成交均價</label>
+            <input class="form-input mono" id="pf-cost" type="number" step="any" min="0.0001" inputmode="decimal" placeholder="例如 1050" required />
+          </div>
+          <button type="submit" class="btn-primary" id="btn-pf-submit">加入持股部位</button>
+          <div style="border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <label style="font-size:13px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">
+              USD/TWD 匯率
+              <input id="input-fx" class="form-input mono" type="number" step="0.05" value="${fx}" style="width:82px;padding:6px 8px" />
+            </label>
+            <div style="display:flex;gap:8px">
+              <button type="button" class="btn-ghost" id="btn-export-backup">匯出備份</button>
+              <label class="btn-ghost" style="cursor:pointer">
+                匯入備份
+                <input type="file" id="input-import-backup" accept=".json" style="display:none" />
+              </label>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">持股損益明細</div>
+        </div>
+        <div class="table-wrap" id="portfolio-table-wrap"></div>
+      </div>
+    </div>
+  `;
+
+  const symInput = document.getElementById('pf-symbol');
+  const costInput = document.getElementById('pf-cost');
+  const hintEl = document.getElementById('pf-symbol-hint');
+
+  attachSymbolAutocomplete(
+    symInput,
+    document.getElementById('pf-ac-dropdown'),
+    async (sym, name) => {
+      hintEl.textContent = `已選取：${name} (${sym})`;
+      let q = state.quotes[sym];
+      if (!q) {
+        try {
+          const data = await fetchLiveJson(`/api/quote?symbols=${encodeURIComponent(sym)}`);
+          if (data?.quotes?.[sym]) {
+            state.quotes[sym] = data.quotes[sym];
+            q = data.quotes[sym];
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (q?.price) {
+        hintEl.textContent = `已選取：${name} (${sym}) · 現價 ${fmtPrice(q.price)}`;
+        if (!costInput.value) costInput.value = q.price;
+      }
+    }
+  );
+
+  const resetForm = () => {
+    state.editingPortfolioId = null;
+    document.getElementById('pf-form-title').textContent = '新增持股 / 期貨部位';
+    document.getElementById('btn-pf-submit').textContent = '加入持股部位';
+    document.getElementById('btn-pf-cancel-edit').style.display = 'none';
+    symInput.value = '';
+    delete symInput.dataset.resolvedName;
+    document.getElementById('pf-side').value = 'LONG';
+    document.getElementById('pf-qty').value = '';
+    costInput.value = '';
+    hintEl.textContent = '選擇股票後會自動帶入現價參考';
+  };
+
+  document.getElementById('btn-pf-cancel-edit').addEventListener('click', resetForm);
+
+  document.getElementById('portfolio-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const rawSym = symInput.value.trim();
+    const side = document.getElementById('pf-side').value;
+    const qty = Number(document.getElementById('pf-qty').value);
+    const avgCost = Number(costInput.value);
+
+    if (!rawSym || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(avgCost) || avgCost <= 0) {
+      showToast('欄位不完整', '請填寫正確的標的、股數/口數與成交均價', 'alert');
+      return;
+    }
+
+    const submitBtn = document.getElementById('btn-pf-submit');
+    submitBtn.disabled = true;
+    submitBtn.textContent = '處理中...';
+
+    try {
+      const resolved = await resolveUserSymbolInput(rawSym);
+      if (!resolved) throw new Error('無法辨識股票代碼');
+      const finalName = symInput.dataset.resolvedName || resolved.name;
+
+      if (state.editingPortfolioId) {
+        const target = state.portfolio.find(p => p.id === state.editingPortfolioId);
+        if (target) {
+          target.symbol = resolved.symbol;
+          target.name = finalName;
+          target.side = side;
+          target.qty = qty;
+          target.avgCost = avgCost;
+        }
+        showToast('已更新部位', `${finalName} (${resolved.symbol}) ${qty} @ ${avgCost}`, 'info');
+      } else {
+        state.portfolio.unshift({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol: resolved.symbol,
+          name: finalName,
+          side,
+          qty,
+          avgCost,
+        });
+        showToast('已加入持股', `${finalName} (${resolved.symbol}) ${qty} @ ${avgCost}`, 'info');
+      }
+
+      store.savePortfolio(state.portfolio);
+      resetForm();
+      updatePortfolioData();
+      fetchQuotes();
+    } catch (err) {
+      showToast('新增失敗', err.message, 'alert');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = state.editingPortfolioId ? '儲存修改' : '加入持股部位';
+    }
+  });
+
+  document.getElementById('input-fx').addEventListener('change', e => {
+    const val = Number(e.target.value);
+    if (val > 10 && val < 60) {
+      state.settings.usdTwd = val;
+      store.saveSettings(state.settings);
+      updatePortfolioData();
+    }
+  });
+
+  document.getElementById('btn-export-backup').addEventListener('click', () => {
+    const blob = new Blob([store.exportBackup()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pulsetrade-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  document.getElementById('input-import-backup').addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      store.importBackup(text);
+      state.watchlist = store.getWatchlist();
+      state.alerts = store.getAlerts();
+      state.portfolio = store.getPortfolio();
+      state.settings = store.getSettings();
+      document.documentElement.dataset.colorMode = state.settings.colorMode;
+      showToast('匯入成功', '自選股、警示、持股與看盤設定已還原', 'info');
+      renderWatchlist();
+      updatePortfolioData();
+      fetchQuotes();
+    } catch (err) {
+      showToast('匯入失敗', err.message, 'alert');
+    }
+  });
+}
+
+function updatePortfolioData() {
+  if (!portfolioViewMounted) return;
 
   const fx = Number(state.settings.usdTwd) || 32.5;
   let totalCostTwd = 0;
@@ -1619,7 +2178,7 @@ function renderPortfolioView() {
 
     return {
       ...item,
-      name: q?.name || item.symbol,
+      name: q?.name || item.name || item.symbol,
       currency: isFut ? 'TWD' : (isUsd ? 'USD' : 'TWD'),
       currPrice,
       pnlNative,
@@ -1631,8 +2190,9 @@ function renderPortfolioView() {
 
   const totalPnlPct = totalCostTwd > 0 ? (totalPnlTwd / totalCostTwd) * 100 : 0;
 
-  el.innerHTML = `
-    <div class="kpi-grid">
+  const kpiEl = document.getElementById('portfolio-kpis');
+  if (kpiEl) {
+    kpiEl.innerHTML = `
       <div class="kpi-card">
         <div class="kpi-label">總資產市值（折合台幣）</div>
         <div class="kpi-value mono">NT$ ${fmtPrice(totalMarketTwd, 0)}</div>
@@ -1653,169 +2213,83 @@ function renderPortfolioView() {
         <div class="kpi-value mono text-${dirClass(totalDayPnlTwd)}">${totalDayPnlTwd >= 0 ? '+' : ''}NT$ ${fmtPrice(totalDayPnlTwd, 0)}</div>
         <div class="kpi-sub text-muted">依即時報價自動換算</div>
       </div>
-    </div>
+    `;
+  }
 
-    <div class="two-col-view">
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">新增持股 / 期貨部位</div>
-        </div>
-        <form class="form-body" id="portfolio-form">
-          <div class="form-row">
-            <label class="form-label" for="pf-symbol">標的代碼（如 2330.TW、NVDA、TXF:NIGHT）</label>
-            <input class="form-input mono" id="pf-symbol" list="pf-symbols" placeholder="2330.TW" required />
-            <datalist id="pf-symbols">
-              ${state.watchlist.map(w => `<option value="${escHtml(w.symbol)}">${escHtml(w.name)}</option>`).join('')}
-            </datalist>
-          </div>
-          <div class="form-row-2">
-            <div class="form-row">
-              <label class="form-label" for="pf-side">方向</label>
-              <select class="form-select" id="pf-side">
-                <option value="LONG">做多 (買進)</option>
-                <option value="SHORT">做空 (期貨/放空)</option>
-              </select>
-            </div>
-            <div class="form-row">
-              <label class="form-label" for="pf-qty">股數 / 口數</label>
-              <input class="form-input mono" id="pf-qty" type="number" step="any" placeholder="1000 或 1" required />
-            </div>
-          </div>
-          <div class="form-row">
-            <label class="form-label" for="pf-cost">平均成交均價</label>
-            <input class="form-input mono" id="pf-cost" type="number" step="any" placeholder="例如 1050" required />
-          </div>
-          <button type="submit" class="btn-primary">加入部位</button>
-          <div style="border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <label style="font-size:13px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">
-              USD/TWD 匯率
-              <input id="input-fx" class="form-input mono" type="number" step="0.05" value="${fx}" style="width:82px;padding:6px 8px" />
-            </label>
-            <div style="display:flex;gap:8px">
-              <button type="button" class="btn-ghost" id="btn-export-backup">匯出備份</button>
-              <label class="btn-ghost" style="cursor:pointer">
-                匯入備份
-                <input type="file" id="input-import-backup" accept=".json" style="display:none" />
-              </label>
-            </div>
-          </div>
-        </form>
-      </div>
-
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">持股損益明細</div>
-        </div>
-        <div class="table-wrap">
-          ${rows.length ? `
-            <table class="data-table">
-              <thead>
+  const tableWrap = document.getElementById('portfolio-table-wrap');
+  if (tableWrap) {
+    tableWrap.innerHTML = rows.length
+      ? `
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>標的</th>
+              <th>方向</th>
+              <th class="num-col">數量</th>
+              <th class="num-col">均價</th>
+              <th class="num-col">現價</th>
+              <th class="num-col">未實現損益</th>
+              <th class="num-col">報酬率</th>
+              <th class="num-col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => {
+              const d = dirClass(r.pnlNative);
+              return `
                 <tr>
-                  <th>標的</th>
-                  <th>方向</th>
-                  <th class="num-col">數量</th>
-                  <th class="num-col">均價</th>
-                  <th class="num-col">現價</th>
-                  <th class="num-col">未實現損益</th>
-                  <th class="num-col">報酬率</th>
-                  <th class="num-col">操作</th>
+                  <td style="cursor:pointer" data-pf-jump="${escHtml(r.symbol)}">
+                    <div style="font-weight:700">${escHtml(r.name)}</div>
+                    <div class="mono text-muted" style="font-size:12px">${escHtml(r.symbol)} · ${r.currency}</div>
+                  </td>
+                  <td><span class="session-tag ${r.side === 'LONG' ? 'live' : 'night'}">${r.side === 'LONG' ? '多' : '空'}</span></td>
+                  <td class="num-col mono">${r.qty}${r.isFut ? ' 口' : ' 股'}</td>
+                  <td class="num-col mono">${fmtPrice(r.avgCost)}</td>
+                  <td class="num-col mono">${fmtPrice(r.currPrice)}</td>
+                  <td class="num-col mono text-${d}">${fmtSigned(r.pnlNative)}</td>
+                  <td class="num-col mono text-${d}">${fmtSigned(r.pnlPct, '%')}</td>
+                  <td class="num-col">
+                    <button class="btn-ghost" data-edit-pf="${escHtml(r.id)}">編輯</button>
+                    <button class="btn-danger-ghost" data-del-pf="${escHtml(r.id)}">刪除</button>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                ${rows.map(r => {
-                  const d = dirClass(r.pnlNative);
-                  return `
-                    <tr>
-                      <td>
-                        <div style="font-weight:700">${escHtml(r.name)}</div>
-                        <div class="mono text-muted" style="font-size:12px">${escHtml(r.symbol)} · ${r.currency}</div>
-                      </td>
-                      <td><span class="session-tag ${r.side === 'LONG' ? 'live' : 'night'}">${r.side === 'LONG' ? '多' : '空'}</span></td>
-                      <td class="num-col mono">${r.qty}${r.isFut ? ' 口' : ' 股'}</td>
-                      <td class="num-col mono">${fmtPrice(r.avgCost)}</td>
-                      <td class="num-col mono">${fmtPrice(r.currPrice)}</td>
-                      <td class="num-col mono text-${d}">${fmtSigned(r.pnlNative)}</td>
-                      <td class="num-col mono text-${d}">${fmtSigned(r.pnlPct, '%')}</td>
-                      <td class="num-col">
-                        <button class="btn-danger-ghost" data-del-pf="${escHtml(r.id)}">刪除</button>
-                      </td>
-                    </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
-          ` : `<div class="empty-state">尚未建立持股或期貨部位。新增後將自動依即時報價計算未實現與當日損益（資料安全儲存於本機瀏覽器）。</div>`}
-        </div>
-      </div>
-    </div>
-  `;
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      `
+      : `<div class="empty-state">尚未建立持股或期貨部位。左側可直接輸入中文股名（如「台積電」）或代號（如「2330」）快速新增，資料安全儲存於本機。</div>`;
 
-  document.getElementById('portfolio-form')?.addEventListener('submit', e => {
-    e.preventDefault();
-    const symbol = document.getElementById('pf-symbol').value.trim().toUpperCase();
-    const side = document.getElementById('pf-side').value;
-    const qty = Number(document.getElementById('pf-qty').value);
-    const avgCost = Number(document.getElementById('pf-cost').value);
-    if (!symbol || qty <= 0 || avgCost <= 0) return;
-
-    state.portfolio.unshift({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      symbol,
-      side,
-      qty,
-      avgCost,
+    tableWrap.querySelectorAll('[data-pf-jump]').forEach(td => {
+      td.addEventListener('click', () => selectSymbol(td.dataset.pfJump));
     });
-    store.savePortfolio(state.portfolio);
-    fetchQuotes();
-    renderPortfolioView();
-  });
 
-  document.getElementById('input-fx')?.addEventListener('change', e => {
-    const val = Number(e.target.value);
-    if (val > 10 && val < 60) {
-      state.settings.usdTwd = val;
-      store.saveSettings(state.settings);
-      renderPortfolioView();
-    }
-  });
-
-  document.getElementById('btn-export-backup')?.addEventListener('click', () => {
-    const blob = new Blob([store.exportBackup()], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `pulsetrade-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  });
-
-  document.getElementById('input-import-backup')?.addEventListener('change', async e => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      store.importBackup(text);
-      state.watchlist = store.getWatchlist();
-      state.alerts = store.getAlerts();
-      state.portfolio = store.getPortfolio();
-      state.settings = store.getSettings();
-      document.documentElement.dataset.colorMode = state.settings.colorMode;
-      showToast('匯入成功', '自選股、警示與持股資料已還原', 'info');
-      renderWatchlist();
-      renderPortfolioView();
-      fetchQuotes();
-    } catch (err) {
-      showToast('匯入失敗', err.message, 'alert');
-    }
-  });
-
-  el.querySelectorAll('[data-del-pf]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.portfolio = state.portfolio.filter(p => p.id !== btn.dataset.delPf);
-      store.savePortfolio(state.portfolio);
-      renderPortfolioView();
+    tableWrap.querySelectorAll('[data-edit-pf]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = state.portfolio.find(p => p.id === btn.dataset.editPf);
+        if (!item) return;
+        state.editingPortfolioId = item.id;
+        const symInput = document.getElementById('pf-symbol');
+        symInput.value = item.symbol;
+        symInput.dataset.resolvedName = item.name || item.symbol;
+        document.getElementById('pf-side').value = item.side;
+        document.getElementById('pf-qty').value = item.qty;
+        document.getElementById('pf-cost').value = item.avgCost;
+        document.getElementById('pf-form-title').textContent = `編輯部位：${item.name || item.symbol}`;
+        document.getElementById('btn-pf-submit').textContent = '儲存修改';
+        document.getElementById('btn-pf-cancel-edit').style.display = '';
+        document.getElementById('pf-qty').focus();
+      });
     });
-  });
+
+    tableWrap.querySelectorAll('[data-del-pf]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.portfolio = state.portfolio.filter(p => p.id !== btn.dataset.delPf);
+        store.savePortfolio(state.portfolio);
+        updatePortfolioData();
+      });
+    });
+  }
 }
 
 // Register PWA Service Worker
@@ -1825,9 +2299,10 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-// Bootstrap
+// Bootstrap (restoring all saved workspace state!)
 mountShell();
 fetchQuotes();
 fetchHistory(state.activeSymbol, state.interval);
 fetchNews(state.activeSymbol);
+fetchEarnings(state.activeSymbol);
 restartPolling();

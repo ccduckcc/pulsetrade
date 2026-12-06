@@ -4,7 +4,7 @@ const ALLOWED_INTERVALS = new Set(['1m', '5m', '15m', '30m', '60m', '1d', '1wk']
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 's-maxage=5, stale-while-revalidate=10');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
 
   const symbol = String(req.query?.symbol || '').trim();
   const interval = String(req.query?.interval || '15m').trim();

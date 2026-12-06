@@ -130,10 +130,37 @@ async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 8000) {
   }
 }
 
+function isWeekendYmd(yyyymmdd) {
+  if (!yyyymmdd || String(yyyymmdd).length !== 8) return false;
+  const s = String(yyyymmdd);
+  const d = new Date(Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8))));
+  const dow = d.getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
+function fmtTaipeiLabelFromUnix(unixSec) {
+  if (!unixSec) return '';
+  const d = new Date((unixSec + 8 * 3600) * 1000);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mi = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${mi}`;
+}
+
+function fmtTaipeiLabelFromYmdTime(ymd, timeStr) {
+  if (!ymd || String(ymd).length !== 8) return timeStr || '';
+  const mm = String(ymd).slice(4, 6);
+  const dd = String(ymd).slice(6, 8);
+  const hm = timeStr ? timeStr.slice(0, 5) : '';
+  return hm ? `${mm}/${dd} ${hm}` : `${mm}/${dd}`;
+}
+
 // 1. Fetch Taiwan Stocks from TWSE MIS
 async function fetchTwseQuotes(symbols) {
   if (!symbols.length) return {};
   const results = {};
+  const twseNames = {};
   const exList = symbols.map(sym => {
     const upper = sym.toUpperCase();
     if (upper.endsWith('.TWO')) {
@@ -143,7 +170,7 @@ async function fetchTwseQuotes(symbols) {
   });
 
   try {
-    const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(exList.join('|'))}&json=1&delay=0`;
+    const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(exList.join('|'))}&json=1&delay=0&_=${Date.now()}`;
     const data = await fetchJsonWithTimeout(url, {
       headers: { Referer: 'https://mis.twse.com.tw/stock/fibest.jsp' },
     });
@@ -154,6 +181,13 @@ async function fetchTwseQuotes(symbols) {
       if (!code) continue;
       const isOtc = row.ex === 'otc' || String(row.key || '').startsWith('otc_');
       const sym = `${code}.${isOtc ? 'TWO' : 'TW'}`;
+      if (row.n) twseNames[sym] = row.n;
+
+      // IMPORTANT: Skip TWSE weekend IT rehearsal/simulation drill data (Sat/Sun dates)
+      // so we fall back to Yahoo Finance official latest trading day close.
+      if (isWeekendYmd(row.d)) {
+        continue;
+      }
 
       const prevClose = parseNum(row.y);
       const lastTrade = parseNum(row.z);
@@ -177,7 +211,7 @@ async function fetchTwseQuotes(symbols) {
       results[sym] = {
         symbol: sym,
         name: NAME_MAP.get(sym) || row.n || code,
-        market: 'TW',
+        market: code.startsWith('00') ? 'ETF' : 'TW',
         source: 'TWSE',
         currency: 'TWD',
         price,
@@ -193,18 +227,23 @@ async function fetchTwseQuotes(symbols) {
         session: isOpen ? 'REGULAR' : 'CLOSED',
         sessionLabel: isOpen ? '盤中' : '收盤',
         updatedAt: row.d && row.t ? `${row.d} ${row.t}` : new Date().toISOString(),
+        updatedAtLabel: fmtTaipeiLabelFromYmdTime(row.d, row.t),
       };
     }
   } catch (err) {
-    // Fall through to Yahoo fallback for missing symbols
     console.warn('[TWSE] fetch failed, falling back to Yahoo:', err.message);
   }
 
-  // Fallback to Yahoo for any TW symbol that TWSE missed
+  // Fallback to Yahoo for any TW symbol TWSE missed or skipped (e.g. weekend rehearsal drills)
   const missing = symbols.filter(s => !results[s.toUpperCase()]);
   if (missing.length) {
     const yahooFallback = await fetchYahooQuotes(missing);
-    Object.assign(results, yahooFallback);
+    for (const [sym, q] of Object.entries(yahooFallback)) {
+      if (twseNames[sym] && !NAME_MAP.has(sym)) {
+        q.name = twseNames[sym];
+      }
+      results[sym] = q;
+    }
   }
 
   return results;
@@ -244,7 +283,6 @@ async function fetchTaifexProduct(symbolKey) {
 
   // Prefer the front-month contract (first contract with a valid price or highest volume)
   let primary = contracts.find(q => parseNum(q.CLastPrice) !== null) || contracts[0];
-  // Check if second contract has substantially higher volume (near expiration rollover)
   if (contracts.length > 1) {
     const v0 = parseNum(contracts[0].CTotalVolume) || 0;
     const v1 = parseNum(contracts[1].CTotalVolume) || 0;
@@ -260,12 +298,15 @@ async function fetchTaifexProduct(symbolKey) {
   const diff = parseNum(primary.CDiff) ?? (refPrice !== null ? +(lastPrice - refPrice).toFixed(2) : 0);
   const diffRate = parseNum(primary.CDiffRate) ?? (refPrice ? +((diff / refPrice) * 100).toFixed(2) : 0);
 
-  // Determine live session state in Taipei time (UTC+8)
+  // Accurate weekday-aware TAIFEX live session check (Taipei UTC+8)
   const nowTw = new Date(Date.now() + 8 * 3600 * 1000);
   const hm = nowTw.getUTCHours() * 100 + nowTw.getUTCMinutes();
+  const dow = nowTw.getUTCDay(); // 0 Sun .. 6 Sat
   const isNightSpec = spec.marketType === '1';
-  const isNightLive = hm >= 1500 || hm <= 500;
-  const isDayLive = hm >= 845 && hm <= 1345;
+  const isDayLive = dow >= 1 && dow <= 5 && hm >= 845 && hm <= 1345;
+  const isNightLive =
+    (dow >= 1 && dow <= 5 && hm >= 1500) ||
+    (dow >= 2 && dow <= 6 && hm <= 500);
   const isLive = isNightSpec ? isNightLive : isDayLive;
 
   const timeStr = primary.CTime
@@ -294,6 +335,7 @@ async function fetchTaifexProduct(symbolKey) {
     session: isNightSpec ? (isLive ? 'NIGHT' : 'CLOSED') : (isLive ? 'REGULAR' : 'CLOSED'),
     sessionLabel: isNightSpec ? (isLive ? '夜盤中' : '夜盤收盤') : (isLive ? '日盤中' : '日盤收盤'),
     updatedAt: primary.CDate && timeStr ? `${primary.CDate} ${timeStr}` : new Date().toISOString(),
+    updatedAtLabel: fmtTaipeiLabelFromYmdTime(primary.CDate, timeStr),
   };
 }
 
@@ -319,7 +361,7 @@ async function fetchSingleYahooQuote(symbol) {
 
   for (const host of hosts) {
     try {
-      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true`;
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true&_=${Date.now()}`;
       const data = await fetchJsonWithTimeout(url);
       const result = data?.chart?.result?.[0];
       if (!result?.meta) throw new Error('Empty Yahoo chart result');
@@ -329,11 +371,14 @@ async function fetchSingleYahooQuote(symbol) {
       const prevClose = parseNum(meta.chartPreviousClose) ?? parseNum(meta.previousClose) ?? regularPrice;
 
       // Check if we have a newer pre/post-market trade in the latest 5m bar
+      const timestamps = result.timestamp || [];
       const closes = result.indicators?.quote?.[0]?.close || [];
       let latestBarClose = null;
+      let latestBarTs = null;
       for (let i = closes.length - 1; i >= 0; i--) {
         if (closes[i] !== null && closes[i] !== undefined) {
           latestBarClose = Number(closes[i]);
+          latestBarTs = timestamps[i] || null;
           break;
         }
       }
@@ -361,12 +406,15 @@ async function fetchSingleYahooQuote(symbol) {
       const change = prevClose !== null ? +(price - prevClose).toFixed(2) : 0;
       const changePct = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
 
-      const isTw = symbol.toUpperCase().endsWith('.TW') || symbol.toUpperCase().endsWith('.TWO') || symbol.toUpperCase() === '^TWII';
+      const upper = symbol.toUpperCase();
+      const isTw = upper.endsWith('.TW') || upper.endsWith('.TWO') || upper === '^TWII';
+      const isEtf = meta.instrumentType === 'ETF' || /^00\d{2,4}[A-Z]?\.TWO?$/.test(upper);
+      const dataTs = (useExtended ? latestBarTs : meta.regularMarketTime) || latestBarTs || Math.floor(Date.now() / 1000);
 
       return {
         symbol,
-        name: NAME_MAP.get(symbol.toUpperCase()) || meta.shortName || meta.longName || symbol,
-        market: isTw ? 'TW' : 'US',
+        name: NAME_MAP.get(upper) || meta.shortName || meta.longName || symbol,
+        market: isEtf ? 'ETF' : (isTw ? 'TW' : 'US'),
         source: 'YAHOO',
         currency: meta.currency || (isTw ? 'TWD' : 'USD'),
         price,
@@ -382,9 +430,8 @@ async function fetchSingleYahooQuote(symbol) {
         ask: null,
         session,
         sessionLabel,
-        updatedAt: meta.regularMarketTime
-          ? new Date(meta.regularMarketTime * 1000).toISOString()
-          : new Date().toISOString(),
+        updatedAt: new Date(dataTs * 1000).toISOString(),
+        updatedAtLabel: fmtTaipeiLabelFromUnix(dataTs),
       };
     } catch (err) {
       lastErr = err;
@@ -970,4 +1017,123 @@ export async function getNewsAndEvents(symbol, name = '') {
     timestamp: Date.now(),
   };
 }
+
+// 5. Earnings Call / Investor Conference Summary (法說會重點整理)
+const EARNINGS_TOPICS = [
+  { id: 'guidance', label: '營收與營運展望', icon: '📈', re: /營收|財測|展望|指引|季增|年增|全年|下季|明年|成長/ },
+  { id: 'margin',   label: '獲利與毛利率',   icon: '💰', re: /毛利率|毛利|EPS|獲利|淨利|營益率|稀釋|本益比|每股/ },
+  { id: 'capex',    label: '資本支出與擴產', icon: '🏭', re: /資本支出|擴產|設廠|新廠|產能|製程|奈米|CoWoS|先進封裝|海外/ },
+  { id: 'orders',   label: '訂單與產品動能', icon: '🚀', re: /AI|訂單|漲價|客戶|需求|出貨|市占|伺服器|新品|晶片|供應鏈/ },
+  { id: 'summary',  label: '法說重點總覽',   icon: '📋', re: /重點|整理包|懶人包|一次看|全說了|法說|財報會議|股利|配息/ },
+];
+
+function classifyEarningsTopic(title) {
+  for (const topic of EARNINGS_TOPICS) {
+    if (topic.re.test(title)) {
+      return { id: topic.id, label: topic.label, icon: topic.icon };
+    }
+  }
+  return { id: 'summary', label: '法說重點總覽', icon: '📋' };
+}
+
+function buildEarningsQuery(symbol, name) {
+  const upper = symbol.toUpperCase();
+  if (upper.startsWith('TXF:') || upper.startsWith('MXF:') || upper.startsWith('TMF:') || upper.startsWith('EXF:') || upper === '^TWII') {
+    return '台股 法說會 重點整理 OR 權值股法說 台積電 聯發科 鴻海';
+  }
+  if (upper === '^SOX' || upper === '^IXIC' || upper === '^GSPC') {
+    return '美股 科技股 財報 法說會 重點 展望';
+  }
+  const cleanCode = upper.replace(/\.TWO?$/, '');
+  const cleanName = (name || NAME_MAP.get(upper) || '').replace(/\s+/g, ' ').trim();
+  if (upper.endsWith('.TW') || upper.endsWith('.TWO')) {
+    return cleanName && cleanName !== upper
+      ? `${cleanName} 法說會 重點 OR 展望 OR 毛利率 OR 資本支出 OR EPS`
+      : `${cleanCode} 法說會 重點 OR 展望 OR 財報`;
+  }
+  return cleanName && cleanName !== upper
+    ? `${cleanName} ${cleanCode} 法說會 OR 財報 重點 展望 毛利率`
+    : `${cleanCode} 財報 法說會 重點 展望`;
+}
+
+export async function getEarningsSummary(symbol, name = '') {
+  const query = buildEarningsQuery(symbol, name);
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+
+  const items = [];
+  const seen = new Set();
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    const res = await fetch(rssUrl, {
+      signal: controller.signal,
+      headers: { 'User-Agent': UA },
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const xml = await res.text();
+      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+      let match;
+      while ((match = itemRegex.exec(xml)) !== null && items.length < 18) {
+        const block = match[1];
+        const rawTitle = decodeXmlEntities((block.match(/<title>([\s\S]*?)<\/title>/) || [])[1]);
+        const link = decodeXmlEntities((block.match(/<link>([\s\S]*?)<\/link>/) || [])[1]);
+        const pubDate = decodeXmlEntities((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]);
+        const sourceTag = decodeXmlEntities((block.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1]);
+
+        if (!rawTitle || !link) continue;
+        const dashIdx = rawTitle.lastIndexOf(' - ');
+        const title = dashIdx > 8 ? rawTitle.slice(0, dashIdx).trim() : rawTitle;
+        const source = sourceTag || (dashIdx > 8 ? rawTitle.slice(dashIdx + 3).trim() : '法說報導');
+
+        const key = title.slice(0, 24);
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const ts = pubDate ? Date.parse(pubDate) : Date.now();
+        const topic = classifyEarningsTopic(title);
+        const sentiment = classifyHeadline(title);
+
+        items.push({
+          title,
+          link,
+          source,
+          topic,
+          sentiment,
+          publishedAt: Number.isFinite(ts) ? new Date(ts).toISOString() : new Date().toISOString(),
+          timestamp: Number.isFinite(ts) ? ts : Date.now(),
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[EARNINGS] RSS failed:', err.message);
+  }
+
+  items.sort((a, b) => b.timestamp - a.timestamp);
+
+  // Group key highlights by topic (up to 2 per topic)
+  const grouped = [];
+  for (const topic of EARNINGS_TOPICS) {
+    const matched = items.filter(i => i.topic.id === topic.id).slice(0, 3);
+    if (matched.length) {
+      grouped.push({
+        id: topic.id,
+        label: topic.label,
+        icon: topic.icon,
+        items: matched,
+      });
+    }
+  }
+
+  return {
+    symbol,
+    query,
+    grouped,
+    briefings: items.slice(0, 14),
+    timestamp: Date.now(),
+  };
+}
+
 

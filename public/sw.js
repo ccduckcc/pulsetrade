@@ -1,24 +1,14 @@
-const CACHE_NAME = 'pulsetrade-shell-v2';
-const SHELL_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/favicon.svg',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-];
+const CACHE_NAME = 'pulsetrade-shell-v3';
 
 self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
-  );
+  self.skipWaiting();
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
@@ -28,10 +18,10 @@ self.addEventListener('fetch', event => {
 
   const url = new URL(req.url);
 
-  // Market data APIs: always network-first, no stale caching in SW
+  // Market data APIs: always live network, never cached
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
-      fetch(req).catch(() =>
+      fetch(req, { cache: 'no-store' }).catch(() =>
         new Response(JSON.stringify({ error: 'Offline — 無法連線至行情伺服器' }), {
           status: 503,
           headers: { 'Content-Type': 'application/json' },
@@ -41,19 +31,18 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Static app shell: stale-while-revalidate
-  event.respondWith(
-    caches.match(req).then(cached => {
-      const networkFetch = fetch(req)
+  // App shell & assets: Network-First so new Vercel deployments appear immediately without double refresh
+  if (url.origin === self.location.origin) {
+    event.respondWith(
+      fetch(req)
         .then(res => {
-          if (res && res.status === 200 && url.origin === self.location.origin) {
+          if (res && res.status === 200) {
             const clone = res.clone();
             caches.open(CACHE_NAME).then(cache => cache.put(req, clone));
           }
           return res;
         })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
-  );
+        .catch(() => caches.match(req))
+    );
+  }
 });
