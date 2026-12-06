@@ -1137,12 +1137,12 @@ export async function getEarningsSummary(symbol, name = '') {
 }
 
 // 6. Multi-Period Percentage Return Line Series (當日 / 5日 / 10日 / 30日 股價漲幅線圖)
-async function fetchYahooRawSeries(symbol, range, interval) {
+async function fetchYahooRawSeries(symbol, range, interval, includePrePost = false) {
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
   let lastErr;
   for (const host of hosts) {
     try {
-      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=false&_=${Date.now()}`;
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=${includePrePost ? 'true' : 'false'}&_=${Date.now()}`;
       const data = await fetchJsonWithTimeout(url);
       const res = data?.chart?.result?.[0];
       if (!res) throw new Error('Empty Yahoo chart result');
@@ -1243,9 +1243,9 @@ export async function getPerformanceSeries(symbol) {
   const yahooSym = isTaifex ? '^TWII' : upper;
 
   const [dayRes, fiveRes, twoMoRes] = await Promise.allSettled([
-    isTaifex ? fetchTaifexHistory(upper, '1m') : fetchYahooRawSeries(yahooSym, '1d', '5m'),
-    fetchYahooRawSeries(yahooSym, '5d', '15m'),
-    fetchYahooRawSeries(yahooSym, '2mo', '60m'),
+    isTaifex ? fetchTaifexHistory(upper, '1m') : fetchYahooRawSeries(yahooSym, '1d', '1m', true),
+    fetchYahooRawSeries(yahooSym, '5d', '15m', false),
+    fetchYahooRawSeries(yahooSym, '2mo', '60m', false),
   ]);
 
   let p1d;
@@ -1253,15 +1253,23 @@ export async function getPerformanceSeries(symbol) {
     const bars = dayRes.value.bars || [];
     const base = dayRes.value.quote?.prevClose ?? bars[0]?.open ?? null;
     p1d = buildReturnPeriod(
-      '當日',
+      '當日即時',
       bars.map(b => ({ time: b.time, price: b.close })),
       base,
       false
     );
-  } else if (!isTaifex && dayRes.status === 'fulfilled') {
-    p1d = buildReturnPeriod('當日', dayRes.value.points, dayRes.value.prevClose, false);
+  } else if (!isTaifex && dayRes.status === 'fulfilled' && dayRes.value.points.length) {
+    p1d = buildReturnPeriod('當日即時', dayRes.value.points, dayRes.value.prevClose, false);
+  } else if (!isTaifex) {
+    // Fallback to 5m if 1m not available
+    try {
+      const fb = await fetchYahooRawSeries(yahooSym, '1d', '5m', true);
+      p1d = buildReturnPeriod('當日即時', fb.points, fb.prevClose, false);
+    } catch {
+      p1d = buildReturnPeriod('當日即時', [], null, false);
+    }
   } else {
-    p1d = buildReturnPeriod('當日', [], null, false);
+    p1d = buildReturnPeriod('當日即時', [], null, false);
   }
 
   const p5d =

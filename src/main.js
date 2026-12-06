@@ -7,10 +7,10 @@ import { ChartPanel } from './components/ChartPanel.js';
 import { PerformanceChart } from './components/PerformanceChart.js';
 
 const PERF_RANGES = [
-  { id: '1d',  label: '當日漲幅', short: '當日' },
-  { id: '5d',  label: '5日漲幅',  short: '5日' },
-  { id: '10d', label: '10日漲幅', short: '10日' },
-  { id: '30d', label: '30日漲幅', short: '30日' },
+  { id: '1d',  label: '當日即時漲幅', short: '當日即時' },
+  { id: '5d',  label: '5日漲幅',     short: '5日' },
+  { id: '10d', label: '10日漲幅',    short: '10日' },
+  { id: '30d', label: '30日漲幅',    short: '30日' },
 ];
 
 const TICKER_BAR_SYMBOLS = [
@@ -404,6 +404,7 @@ async function fetchQuotes() {
     renderQuoteHero();
     renderEventBanner();
     // Non-destructive updates: NEVER re-create form inputs while user is typing!
+    syncLiveQuoteIntoPerf();
     if (state.view === 'alerts' && alertsViewMounted) updateAlertsData();
     if (state.view === 'portfolio' && portfolioViewMounted) updatePortfolioData();
     if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel();
@@ -507,18 +508,66 @@ async function fetchEarnings(symbol = state.activeSymbol) {
   }
 }
 
-async function fetchPerformance(symbol = state.activeSymbol) {
-  state.loadingPerf = true;
-  state.perfData = null;
-  renderPerfPanel();
+function syncLiveQuoteIntoPerf() {
+  const q = state.quotes[state.activeSymbol];
+  const periods = state.perfData?.periods;
+  if (!q || q.price == null || !periods) return;
+  const isLiveSession = q.session === 'REGULAR' || q.session === 'NIGHT' || q.session === 'PRE' || q.session === 'POST';
+
+  // Keep 1d intraday line chart synced with the latest real-time TWSE/TAIFEX/Yahoo price
+  const p1d = periods['1d'];
+  if (p1d && p1d.basePrice > 0) {
+    const pct = +(((q.price - p1d.basePrice) / p1d.basePrice) * 100).toFixed(2);
+    p1d.lastPrice = q.price;
+    p1d.change = +(q.price - p1d.basePrice).toFixed(2);
+    p1d.changePct = pct;
+    if (p1d.highPct == null || pct > p1d.highPct) p1d.highPct = pct;
+    if (p1d.lowPct == null || pct < p1d.lowPct) p1d.lowPct = pct;
+
+    if (isLiveSession && p1d.points.length) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const lastPt = p1d.points[p1d.points.length - 1];
+      if (nowSec > lastPt.time) {
+        p1d.points.push({ time: nowSec, value: pct, price: q.price });
+      } else {
+        lastPt.value = pct;
+        lastPt.price = q.price;
+      }
+    }
+  }
+
+  // Also keep 5d/10d/30d latest price & % synced for stocks/ETFs (not TAIFEX which uses ^TWII ref)
+  if (!state.activeSymbol.includes(':')) {
+    for (const k of ['5d', '10d', '30d']) {
+      const pk = periods[k];
+      if (!pk || !pk.basePrice) continue;
+      const pct = +(((q.price - pk.basePrice) / pk.basePrice) * 100).toFixed(2);
+      pk.lastPrice = q.price;
+      pk.change = +(q.price - pk.basePrice).toFixed(2);
+      pk.changePct = pct;
+    }
+  }
+
+  if (state.view === 'terminal' && state.detailTab === 'perf') {
+    renderPerfPanel();
+  }
+}
+
+async function fetchPerformance(symbol = state.activeSymbol, silent = false) {
+  if (!silent) {
+    state.loadingPerf = true;
+    state.perfData = null;
+    renderPerfPanel();
+  }
 
   try {
     const data = await fetchLiveJson(`/api/performance?symbol=${encodeURIComponent(symbol)}`);
     if (symbol !== state.activeSymbol) return;
     state.perfData = data;
+    syncLiveQuoteIntoPerf();
   } catch (err) {
     console.warn('fetchPerformance error:', err);
-    if (symbol === state.activeSymbol) {
+    if (!silent && symbol === state.activeSymbol) {
       state.perfData = { symbol, periods: {}, error: err.message };
     }
   } finally {
@@ -585,6 +634,8 @@ function restartPolling() {
       fetchQuotes();
       if (state.view === 'terminal' && state.detailTab === 'chart' && ['1m', '5m', '15m'].includes(state.interval)) {
         fetchHistory();
+      } else if (state.view === 'terminal' && state.detailTab === 'perf' && state.perfRange === '1d') {
+        fetchPerformance(state.activeSymbol, true);
       }
     }, sec * 1000);
   }
