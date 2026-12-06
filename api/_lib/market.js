@@ -1136,4 +1136,175 @@ export async function getEarningsSummary(symbol, name = '') {
   };
 }
 
+// 6. Multi-Period Percentage Return Line Series (當日 / 5日 / 10日 / 30日 股價漲幅線圖)
+async function fetchYahooRawSeries(symbol, range, interval) {
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+  let lastErr;
+  for (const host of hosts) {
+    try {
+      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=${range}&interval=${interval}&includePrePost=false&_=${Date.now()}`;
+      const data = await fetchJsonWithTimeout(url);
+      const res = data?.chart?.result?.[0];
+      if (!res) throw new Error('Empty Yahoo chart result');
+
+      const timestamps = res.timestamp || [];
+      const closes = res.indicators?.quote?.[0]?.close || [];
+      const points = [];
+      const seen = new Set();
+      for (let i = 0; i < timestamps.length; i++) {
+        const t = timestamps[i];
+        const c = closes[i];
+        if (t == null || c == null || !Number.isFinite(c) || seen.has(t)) continue;
+        seen.add(t);
+        points.push({ time: t, price: +Number(c).toFixed(2) });
+      }
+      points.sort((a, b) => a.time - b.time);
+
+      const prevClose = parseNum(res.meta?.chartPreviousClose) ?? parseNum(res.meta?.previousClose) ?? points[0]?.price ?? null;
+      return { points, prevClose, meta: res.meta || {} };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error(`Failed to fetch ${range}/${interval} for ${symbol}`);
+}
+
+function buildReturnPeriod(label, rawPoints, basePrice, isDaily = false) {
+  if (!rawPoints || !rawPoints.length || !basePrice || basePrice <= 0) {
+    return {
+      label,
+      basePrice: basePrice ?? null,
+      lastPrice: null,
+      change: null,
+      changePct: null,
+      highPct: null,
+      lowPct: null,
+      isDaily,
+      points: [],
+    };
+  }
+
+  let highPct = -Infinity;
+  let lowPct = Infinity;
+  const points = rawPoints.map(p => {
+    const pct = +(((p.price - basePrice) / basePrice) * 100).toFixed(2);
+    if (pct > highPct) highPct = pct;
+    if (pct < lowPct) lowPct = pct;
+    return { time: p.time, value: pct, price: p.price };
+  });
+
+  const last = points[points.length - 1];
+  return {
+    label,
+    basePrice: +Number(basePrice).toFixed(2),
+    lastPrice: last.price,
+    change: +(last.price - basePrice).toFixed(2),
+    changePct: last.value,
+    highPct: Number.isFinite(highPct) ? highPct : 0,
+    lowPct: Number.isFinite(lowPct) ? lowPct : 0,
+    isDaily,
+    points,
+  };
+}
+
+function sliceLastNTradingDays(points, nDays, fallbackPrevClose) {
+  if (!points.length) return { sliced: [], basePrice: fallbackPrevClose };
+
+  const dayOf = unixSec => new Date((unixSec + 8 * 3600) * 1000).toISOString().slice(0, 10);
+  const uniqueDays = [];
+  const daySet = new Set();
+  for (const p of points) {
+    const d = dayOf(p.time);
+    if (!daySet.has(d)) {
+      daySet.add(d);
+      uniqueDays.push(d);
+    }
+  }
+
+  if (uniqueDays.length <= nDays) {
+    return { sliced: points, basePrice: fallbackPrevClose || points[0].price };
+  }
+
+  const startDay = uniqueDays[uniqueDays.length - nDays];
+  const startIdx = points.findIndex(p => dayOf(p.time) >= startDay);
+  if (startIdx <= 0) {
+    return { sliced: points, basePrice: fallbackPrevClose || points[0].price };
+  }
+
+  return {
+    sliced: points.slice(startIdx),
+    basePrice: points[startIdx - 1].price,
+  };
+}
+
+export async function getPerformanceSeries(symbol) {
+  const upper = symbol.trim().toUpperCase();
+  const isTaifex = !!TAIFEX_PRODUCTS[upper];
+  const yahooSym = isTaifex ? '^TWII' : upper;
+
+  const [dayRes, fiveRes, twoMoRes] = await Promise.allSettled([
+    isTaifex ? fetchTaifexHistory(upper, '1m') : fetchYahooRawSeries(yahooSym, '1d', '5m'),
+    fetchYahooRawSeries(yahooSym, '5d', '15m'),
+    fetchYahooRawSeries(yahooSym, '2mo', '60m'),
+  ]);
+
+  let p1d;
+  if (isTaifex && dayRes.status === 'fulfilled') {
+    const bars = dayRes.value.bars || [];
+    const base = dayRes.value.quote?.prevClose ?? bars[0]?.open ?? null;
+    p1d = buildReturnPeriod(
+      '當日',
+      bars.map(b => ({ time: b.time, price: b.close })),
+      base,
+      false
+    );
+  } else if (!isTaifex && dayRes.status === 'fulfilled') {
+    p1d = buildReturnPeriod('當日', dayRes.value.points, dayRes.value.prevClose, false);
+  } else {
+    p1d = buildReturnPeriod('當日', [], null, false);
+  }
+
+  const p5d =
+    fiveRes.status === 'fulfilled'
+      ? buildReturnPeriod('5日', fiveRes.value.points, fiveRes.value.prevClose, false)
+      : buildReturnPeriod('5日', [], null, false);
+
+  let p10d = buildReturnPeriod('10日', [], null, false);
+  let p30d = buildReturnPeriod('30日', [], null, false);
+
+  if (twoMoRes.status === 'fulfilled' && twoMoRes.value.points.length) {
+    const raw60 = twoMoRes.value.points;
+    const s10 = sliceLastNTradingDays(raw60, 10, twoMoRes.value.prevClose);
+    const s30 = sliceLastNTradingDays(raw60, 30, twoMoRes.value.prevClose);
+    p10d = buildReturnPeriod('10日', s10.sliced, s10.basePrice, false);
+    p30d = buildReturnPeriod('30日', s30.sliced, s30.basePrice, false);
+  } else {
+    // Fallback to daily bars if 2mo/60m unavailable
+    try {
+      const daily = await fetchYahooRawSeries(yahooSym, '3mo', '1d');
+      const s10 = sliceLastNTradingDays(daily.points, 10, daily.prevClose);
+      const s30 = sliceLastNTradingDays(daily.points, 30, daily.prevClose);
+      p10d = buildReturnPeriod('10日', s10.sliced, s10.basePrice, true);
+      p30d = buildReturnPeriod('30日', s30.sliced, s30.basePrice, true);
+    } catch {
+      // keep empty
+    }
+  }
+
+  return {
+    symbol: upper,
+    periods: {
+      '1d': p1d,
+      '5d': p5d,
+      '10d': p10d,
+      '30d': p30d,
+    },
+    referenceNote: isTaifex
+      ? '當日為期交所即時逐分走勢；5日 / 10日 / 30日以台灣加權指數 (^TWII) 作為區間漲幅參考'
+      : '',
+    timestamp: Date.now(),
+  };
+}
+
+
 

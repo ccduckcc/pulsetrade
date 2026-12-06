@@ -4,6 +4,14 @@ import { evaluateSignals } from './lib/signals.js';
 import { store, inferMarketCategory } from './lib/storage.js';
 import { playAlertChime, requestNotificationPermission, sendBrowserNotification } from './lib/sound.js';
 import { ChartPanel } from './components/ChartPanel.js';
+import { PerformanceChart } from './components/PerformanceChart.js';
+
+const PERF_RANGES = [
+  { id: '1d',  label: '當日漲幅', short: '當日' },
+  { id: '5d',  label: '5日漲幅',  short: '5日' },
+  { id: '10d', label: '10日漲幅', short: '10日' },
+  { id: '30d', label: '30日漲幅', short: '30日' },
+];
 
 const TICKER_BAR_SYMBOLS = [
   { symbol: 'TXF:NIGHT', label: '台指期夜盤' },
@@ -55,10 +63,11 @@ const savedWorkspace = store.getWorkspace();
 
 const state = {
   view: savedWorkspace.view || 'terminal',
-  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'advisor' | 'earnings' | 'news'
+  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'perf' | 'advisor' | 'earnings' | 'news'
   mobileTab: savedWorkspace.mobileTab || 'chart',
   activeSymbol: savedWorkspace.activeSymbol || 'TXF:NIGHT',
   interval: savedWorkspace.interval || '1m',
+  perfRange: savedWorkspace.perfRange || '1d',
   symbolIntervals: savedWorkspace.symbolIntervals || {},
   marketFilter: savedWorkspace.marketFilter || 'ALL',
   modalCategory: savedWorkspace.modalCategory || 'ALL',
@@ -74,16 +83,19 @@ const state = {
   signal: null,
   newsData: null,
   earningsData: null,
+  perfData: null,
   loadingQuotes: false,
   loadingChart: false,
   loadingNews: false,
   loadingEarnings: false,
+  loadingPerf: false,
   lastUpdated: null,
   deferredInstallPrompt: null,
   editingPortfolioId: null,
 };
 
 let chartPanel = null;
+let perfChart = null;
 let refreshTimer = null;
 let searchDebounce = null;
 let alertsViewMounted = false;
@@ -495,6 +507,26 @@ async function fetchEarnings(symbol = state.activeSymbol) {
   }
 }
 
+async function fetchPerformance(symbol = state.activeSymbol) {
+  state.loadingPerf = true;
+  state.perfData = null;
+  renderPerfPanel();
+
+  try {
+    const data = await fetchLiveJson(`/api/performance?symbol=${encodeURIComponent(symbol)}`);
+    if (symbol !== state.activeSymbol) return;
+    state.perfData = data;
+  } catch (err) {
+    console.warn('fetchPerformance error:', err);
+    if (symbol === state.activeSymbol) {
+      state.perfData = { symbol, periods: {}, error: err.message };
+    }
+  } finally {
+    state.loadingPerf = false;
+    renderPerfPanel();
+  }
+}
+
 function evaluatePriceAlerts() {
   let changed = false;
   for (const alert of state.alerts) {
@@ -627,6 +659,7 @@ function mountShell() {
               <!-- Categorized Workspace Sub-Tabs -->
               <div class="detail-tabs" id="detail-tabs">
                 <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線圖表</button>
+                <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅走勢</button>
                 <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 買賣建議 <span class="badge-count" id="badge-advisor">--</span></button>
                 <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說會重點 <span class="badge-count" id="badge-earnings">0</span></button>
                 <button class="detail-tab ${state.detailTab === 'news' ? 'active' : ''}" data-dtab="news">📰 新聞與重大事件 <span class="badge-count" id="badge-events">0</span></button>
@@ -663,13 +696,28 @@ function mountShell() {
                 </div>
               </div>
 
-              <!-- Sub-Tab 2: Buy/Sell Signal Advisor -->
+              <!-- Sub-Tab 2: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
+              <div id="dtab-perf" style="display:none">
+                <div class="perf-wrap">
+                  <div class="perf-cards-grid" id="perf-cards-grid"></div>
+                  <div id="perf-note" class="chart-note" style="display:none;border-radius:var(--radius-sm)"></div>
+                  <div class="perf-chart-box">
+                    <div class="perf-stats-bar mono">
+                      <div class="perf-hover-readout" id="perf-hover-readout">載入漲幅線圖中...</div>
+                      <div class="perf-extremes" id="perf-extremes"></div>
+                    </div>
+                    <div id="chart-perf"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sub-Tab 3: Buy/Sell Signal Advisor -->
               <div id="dtab-advisor" style="display:none"></div>
 
-              <!-- Sub-Tab 3: Earnings Call Summary (法說會重點整理) -->
+              <!-- Sub-Tab 4: Earnings Call Summary (法說會重點整理) -->
               <div id="dtab-earnings" style="display:none"></div>
 
-              <!-- Sub-Tab 4: News & Major Price-Impacting Events -->
+              <!-- Sub-Tab 5: News & Major Price-Impacting Events -->
               <div id="dtab-news" style="display:none"></div>
             </div>
           </div>
@@ -728,6 +776,12 @@ function mountShell() {
   chartPanel.setColorMode(state.settings.colorMode);
   chartPanel.setOverlays(state.overlays);
 
+  perfChart = new PerformanceChart({
+    el: document.getElementById('chart-perf'),
+    onCrosshair: pt => renderPerfReadout(pt),
+  });
+  perfChart.setColorMode(state.settings.colorMode);
+
   bindGlobalEvents();
   updateAlertBadge();
   renderTickerStrip();
@@ -767,6 +821,7 @@ function bindGlobalEvents() {
     document.getElementById('btn-color-mode').textContent =
       state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌';
     chartPanel?.setColorMode(state.settings.colorMode);
+    perfChart?.setColorMode(state.settings.colorMode);
   });
 
   // Refresh interval
@@ -780,9 +835,10 @@ function bindGlobalEvents() {
   document.getElementById('btn-refresh').addEventListener('click', () => {
     fetchQuotes();
     fetchHistory();
+    fetchPerformance();
     fetchNews();
     fetchEarnings();
-    showToast('已更新', '正在同步最新即時報價、K 線、法說會與新聞', 'info');
+    showToast('已更新', '正在同步最新即時報價、K 線、漲幅走勢、法說會與新聞', 'info');
   });
 
   // Auto-refresh immediately when returning to the PWA from background
@@ -791,6 +847,8 @@ function bindGlobalEvents() {
       fetchQuotes();
       if (state.view === 'terminal' && state.detailTab === 'chart') {
         fetchHistory();
+      } else if (state.view === 'terminal' && state.detailTab === 'perf') {
+        fetchPerformance();
       }
     }
   });
@@ -934,18 +992,116 @@ function switchDetailTab(tab, save = true) {
     b.classList.toggle('active', b.dataset.dtab === tab)
   );
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
+  document.getElementById('dtab-perf').style.display = tab === 'perf' ? '' : 'none';
   document.getElementById('dtab-advisor').style.display = tab === 'advisor' ? '' : 'none';
   document.getElementById('dtab-earnings').style.display = tab === 'earnings' ? '' : 'none';
   document.getElementById('dtab-news').style.display = tab === 'news' ? '' : 'none';
 
   if (tab === 'chart') {
     setTimeout(() => chartPanel?.resize(), 20);
+  } else if (tab === 'perf') {
+    renderPerfPanel();
+    setTimeout(() => perfChart?.resize(), 20);
   } else if (tab === 'advisor') {
     renderAdvisorPanel();
   } else if (tab === 'earnings') {
     renderEarningsPanel();
   } else if (tab === 'news') {
     renderNewsPanel();
+  }
+}
+
+function renderPerfReadout(point) {
+  const el = document.getElementById('perf-hover-readout');
+  if (!el) return;
+  const period = state.perfData?.periods?.[state.perfRange];
+  if (!period || !period.points?.length) {
+    el.innerHTML = state.loadingPerf
+      ? '<span class="text-secondary">載入當日 / 5日 / 10日 / 30日漲幅走勢中...</span>'
+      : '<span class="text-muted">暫無此區間走勢資料</span>';
+    return;
+  }
+
+  const label = PERF_RANGES.find(r => r.id === state.perfRange)?.label || '區間漲幅';
+  const p = point || {
+    time: '最新',
+    pct: period.changePct,
+    price: period.lastPrice,
+    change: period.change,
+  };
+  const d = dirClass(p.pct);
+
+  el.innerHTML = `
+    <span style="color:var(--accent);font-weight:700">${escHtml(label)}</span>
+    <span class="text-muted">${escHtml(p.time)}</span>
+    <span>股價 <b>${fmtPrice(p.price)}</b></span>
+    <span>漲幅 <b class="text-${d}">${fmtSigned(p.pct, '%')}</b></span>
+    ${p.change != null ? `<span>漲跌 <b class="text-${d}">${fmtSigned(p.change)}</b></span>` : ''}
+  `;
+}
+
+function renderPerfPanel() {
+  const cardsEl = document.getElementById('perf-cards-grid');
+  const noteEl = document.getElementById('perf-note');
+  const extremesEl = document.getElementById('perf-extremes');
+  if (!cardsEl) return;
+
+  const periods = state.perfData?.periods || {};
+
+  cardsEl.innerHTML = PERF_RANGES.map(r => {
+    const p = periods[r.id];
+    const hasVal = p && p.changePct !== null && p.changePct !== undefined;
+    const d = hasVal ? dirClass(p.changePct) : 'flat';
+    const active = state.perfRange === r.id ? 'active' : '';
+    return `
+      <button type="button" class="perf-card ${active}" data-perf-range="${r.id}">
+        <div class="perf-card-top">
+          <span>${escHtml(r.label)}</span>
+          <span class="mono" style="font-size:12px">${active ? '檢視中' : '點擊查看'}</span>
+        </div>
+        <div class="perf-card-pct mono text-${d}">
+          ${hasVal ? fmtSigned(p.changePct, '%') : (state.loadingPerf ? '...' : '--')}
+        </div>
+        <div class="perf-card-sub mono">
+          ${hasVal ? `${fmtPrice(p.basePrice)} → ${fmtPrice(p.lastPrice)}` : '基準 → 現價'}
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  cardsEl.querySelectorAll('[data-perf-range]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.perfRange = btn.dataset.perfRange;
+      persistWorkspace();
+      renderPerfPanel();
+    });
+  });
+
+  if (noteEl) {
+    const note = state.perfData?.referenceNote || '';
+    noteEl.textContent = note;
+    noteEl.style.display = note ? 'block' : 'none';
+  }
+
+  const activePeriod = periods[state.perfRange];
+  if (extremesEl) {
+    if (activePeriod && activePeriod.points?.length) {
+      extremesEl.innerHTML = `
+        <span>基準價 <b>${fmtPrice(activePeriod.basePrice)}</b></span>
+        <span>區間最高 <b class="text-${dirClass(activePeriod.highPct)}">${fmtSigned(activePeriod.highPct, '%')}</b></span>
+        <span>區間最低 <b class="text-${dirClass(activePeriod.lowPct)}">${fmtSigned(activePeriod.lowPct, '%')}</b></span>
+      `;
+    } else {
+      extremesEl.innerHTML = '';
+    }
+  }
+
+  renderPerfReadout(null);
+  if (perfChart) {
+    perfChart.setPeriodData(activePeriod, state.perfRange);
+    if (state.detailTab === 'perf') {
+      setTimeout(() => perfChart?.resize(), 15);
+    }
   }
 }
 
@@ -1060,6 +1216,8 @@ function switchView(view, save = true) {
 
   if (view === 'terminal' && state.detailTab === 'chart') {
     setTimeout(() => chartPanel?.resize(), 20);
+  } else if (view === 'terminal' && state.detailTab === 'perf') {
+    setTimeout(() => perfChart?.resize(), 20);
   } else if (view === 'alerts') {
     if (!alertsViewMounted) mountAlertsView();
     updateAlertsData();
@@ -1083,6 +1241,7 @@ function switchMobileTab(tab, save = true) {
     watchEl.classList.add('mobile-hidden');
     mainEl.classList.remove('mobile-hidden');
     if (state.detailTab === 'chart') setTimeout(() => chartPanel?.resize(), 20);
+    if (state.detailTab === 'perf') setTimeout(() => perfChart?.resize(), 20);
   } else if (tab === 'watchlist') {
     switchView('terminal', save);
     watchEl.classList.remove('mobile-hidden');
@@ -1129,6 +1288,7 @@ function selectSymbol(symbol, meta) {
   renderWatchlist();
   renderQuoteHero();
   fetchHistory(symbol, state.interval);
+  fetchPerformance(symbol);
   fetchNews(symbol);
   fetchEarnings(symbol);
   fetchQuotes();
@@ -2303,6 +2463,7 @@ if ('serviceWorker' in navigator) {
 mountShell();
 fetchQuotes();
 fetchHistory(state.activeSymbol, state.interval);
+fetchPerformance(state.activeSymbol);
 fetchNews(state.activeSymbol);
 fetchEarnings(state.activeSymbol);
 restartPolling();

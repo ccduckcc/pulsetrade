@@ -45,10 +45,11 @@ export const DEFAULT_SETTINGS = {
 
 export const DEFAULT_WORKSPACE = {
   view: 'terminal',        // 'terminal' | 'alerts' | 'portfolio'
-  detailTab: 'chart',      // 'chart' | 'advisor' | 'earnings' | 'news'
+  detailTab: 'chart',      // 'chart' | 'perf' | 'advisor' | 'earnings' | 'news'
   mobileTab: 'chart',      // 'chart' | 'watchlist' | 'alerts' | 'portfolio'
   activeSymbol: 'TXF:NIGHT',
   interval: '1m',
+  perfRange: '1d',         // '1d' | '5d' | '10d' | '30d'
   symbolIntervals: {},     // remembers last-used timeframe per symbol
   marketFilter: 'ALL',
   modalCategory: 'ALL',
@@ -130,6 +131,7 @@ export const store = {
       mobileTab: ws.mobileTab,
       activeSymbol: ws.activeSymbol,
       interval: ws.interval,
+      perfRange: ws.perfRange || '1d',
       symbolIntervals: ws.symbolIntervals || {},
       marketFilter: ws.marketFilter,
       modalCategory: ws.modalCategory,

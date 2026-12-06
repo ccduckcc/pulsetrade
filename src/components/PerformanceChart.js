@@ -1,0 +1,167 @@
+import {
+  createChart,
+  BaselineSeries,
+  LineStyle,
+  CrosshairMode,
+} from 'lightweight-charts';
+
+function formatTaipeiTime(unixSec, mode) {
+  const d = new Date((unixSec + 8 * 3600) * 1000);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mi = String(d.getUTCMinutes()).padStart(2, '0');
+  if (mode === '1d') return `${hh}:${mi}`;
+  if (mode === '30d') return `${mm}/${dd}`;
+  return `${mm}/${dd} ${hh}:${mi}`;
+}
+
+export class PerformanceChart {
+  constructor({ el, onCrosshair }) {
+    this.el = el;
+    this.onCrosshair = onCrosshair;
+    this.colorMode = 'tw';
+    this.rangeKey = '1d';
+    this.priceByTime = new Map();
+    this.basePrice = null;
+
+    this._init();
+    this._bindResize();
+  }
+
+  _palette() {
+    const isTw = this.colorMode === 'tw';
+    return {
+      upLine: isTw ? '#EF4444' : '#10B981',
+      upTop: isTw ? 'rgba(239, 68, 68, 0.30)' : 'rgba(16, 185, 129, 0.30)',
+      upBottom: isTw ? 'rgba(239, 68, 68, 0.02)' : 'rgba(16, 185, 129, 0.02)',
+      downLine: isTw ? '#10B981' : '#EF4444',
+      downTop: isTw ? 'rgba(16, 185, 129, 0.02)' : 'rgba(239, 68, 68, 0.02)',
+      downBottom: isTw ? 'rgba(16, 185, 129, 0.30)' : 'rgba(239, 68, 68, 0.30)',
+    };
+  }
+
+  _init() {
+    const pal = this._palette();
+
+    this.chart = createChart(this.el, {
+      height: window.innerWidth < 768 ? 300 : 380,
+      layout: {
+        background: { color: '#0F141E' },
+        textColor: '#94A3B8',
+        fontFamily: "'JetBrains Mono', 'Inter', monospace",
+        fontSize: 12,
+      },
+      grid: {
+        vertLines: { color: 'rgba(148, 163, 184, 0.07)' },
+        horzLines: { color: 'rgba(148, 163, 184, 0.07)' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: 'rgba(56, 189, 248, 0.45)', width: 1, style: LineStyle.Dashed },
+        horzLine: { color: 'rgba(56, 189, 248, 0.45)', width: 1, style: LineStyle.Dashed },
+      },
+      rightPriceScale: {
+        borderColor: 'rgba(148, 163, 184, 0.16)',
+        scaleMargins: { top: 0.12, bottom: 0.12 },
+      },
+      timeScale: {
+        borderColor: 'rgba(148, 163, 184, 0.16)',
+        timeVisible: true,
+        secondsVisible: false,
+        tickMarkFormatter: time => formatTaipeiTime(time, this.rangeKey),
+      },
+      localization: {
+        timeFormatter: time => formatTaipeiTime(time, this.rangeKey === '1d' ? '1d' : '5d'),
+        priceFormatter: v => `${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%`,
+      },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+    });
+
+    this.series = this.chart.addSeries(BaselineSeries, {
+      baseValue: { type: 'price', price: 0 },
+      topLineColor: pal.upLine,
+      topFillColor1: pal.upTop,
+      topFillColor2: pal.upBottom,
+      bottomLineColor: pal.downLine,
+      bottomFillColor1: pal.downTop,
+      bottomFillColor2: pal.downBottom,
+      lineWidth: 2.5,
+      priceFormat: {
+        type: 'custom',
+        formatter: v => `${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%`,
+      },
+    });
+
+    this.series.createPriceLine({
+      price: 0,
+      color: 'rgba(148, 163, 184, 0.5)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: '0%',
+    });
+
+    this.chart.subscribeCrosshairMove(param => {
+      if (!this.onCrosshair) return;
+      if (!param.time || !param.seriesData) {
+        this.onCrosshair(null);
+        return;
+      }
+      const pt = param.seriesData.get(this.series);
+      if (pt && pt.value !== undefined) {
+        const price = this.priceByTime.get(param.time) ?? null;
+        this.onCrosshair({
+          time: formatTaipeiTime(param.time, this.rangeKey === '1d' ? '1d' : '5d'),
+          pct: pt.value,
+          price,
+          change: price != null && this.basePrice != null ? +(price - this.basePrice).toFixed(2) : null,
+        });
+      }
+    });
+  }
+
+  _bindResize() {
+    this._ro = new ResizeObserver(() => this.resize());
+    if (this.el.parentElement) {
+      this._ro.observe(this.el.parentElement);
+    }
+  }
+
+  resize() {
+    const w = this.el.clientWidth;
+    if (!w) return;
+    this.chart.applyOptions({
+      width: w,
+      height: window.innerWidth < 768 ? 300 : 380,
+    });
+  }
+
+  setColorMode(mode) {
+    this.colorMode = mode;
+    const pal = this._palette();
+    this.series.applyOptions({
+      topLineColor: pal.upLine,
+      topFillColor1: pal.upTop,
+      topFillColor2: pal.upBottom,
+      bottomLineColor: pal.downLine,
+      bottomFillColor1: pal.downTop,
+      bottomFillColor2: pal.downBottom,
+    });
+  }
+
+  setPeriodData(periodData, rangeKey) {
+    this.rangeKey = rangeKey;
+    this.priceByTime.clear();
+    this.basePrice = periodData?.basePrice ?? null;
+
+    const points = (periodData?.points || []).map(p => {
+      this.priceByTime.set(p.time, p.price);
+      return { time: p.time, value: p.value };
+    });
+
+    this.series.setData(points);
+    this.chart.timeScale().fitContent();
+  }
+}
