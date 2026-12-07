@@ -6,6 +6,8 @@ import newsHandler from './api/news.js';
 import earningsHandler from './api/earnings.js';
 import performanceHandler from './api/performance.js';
 import brokersHandler from './api/brokers.js';
+import trendHandler from './api/trend.js';
+import financialsHandler from './api/financials.js';
 
 function vercelApiDevPlugin() {
   const routes = {
@@ -16,6 +18,8 @@ function vercelApiDevPlugin() {
     '/api/earnings': earningsHandler,
     '/api/performance': performanceHandler,
     '/api/brokers': brokersHandler,
+    '/api/trend': trendHandler,
+    '/api/financials': financialsHandler,
   };
 
   return {

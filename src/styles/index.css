@@ -3825,3 +3825,425 @@ html, body {
   }
 }
 
+/* =====================================================================
+   v4 Multi-Timeframe Trend Analysis (趨勢分析) & Financials (財報與市場重要性)
+   Refined 1px hairline fintech layout, zero-clipping responsive, TW/US color-aware
+   ===================================================================== */
+.detail-group-pills.cols-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 1180px) {
+  .detail-group-pills.cols-4 {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+}
+
+.trend-wrap,
+.fin-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* Colored Trend Verdict Pills (respects TW 紅漲綠跌 & US 綠漲紅跌 via --up / --down) */
+.trend-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-secondary);
+}
+
+.trend-pill.bull {
+  background: var(--up-bg);
+  border-color: var(--up);
+  color: var(--up);
+}
+
+.trend-pill.bear {
+  background: var(--down-bg);
+  border-color: var(--down);
+  color: var(--down);
+}
+
+.trend-pill.neutral {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.26);
+  color: var(--text-secondary);
+}
+
+/* 1. Multi-Timeframe Matrix Strip (1分 / 5分 / 15分 / 30分 / 60分 / 日 / 週 / 月) */
+.trend-tf-strip {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.trend-tf-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 6px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, transform 0.12s;
+  min-width: 0;
+}
+
+.trend-tf-cell:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.trend-tf-cell.active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.58);
+  box-shadow: inset 0 -2px 0 var(--cat-blue);
+}
+
+.trend-tf-cell:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.trend-tf-name {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.trend-tf-cell.active .trend-tf-name {
+  color: var(--text-primary);
+}
+
+/* 2. Recent 5-Bar Trend History Strip */
+.trend-hist-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.58);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.trend-hist-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 4px;
+  border-radius: 7px;
+  min-width: 0;
+}
+
+.trend-hist-cell.latest {
+  background: rgba(56, 189, 248, 0.09);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+.trend-hist-date {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.trend-hist-cell.latest .trend-hist-date {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+/* 3. Two-Line Bull vs Bear Summary (移動平均線 / 技術分析) */
+.trend-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+}
+
+.trend-summary-row {
+  display: grid;
+  grid-template-columns: minmax(76px, 1.15fr) auto auto auto;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.trend-sum-label {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.trend-sum-cnt {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.trend-sum-cnt.bull { color: var(--up); }
+.trend-sum-cnt.bear { color: var(--down); }
+
+/* 4. Sub-Section Hairline Bar & 3x2 Indicator Cards */
+.trend-sub-bar {
+  text-align: center;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text-secondary);
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+}
+
+.trend-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.trend-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  padding: 9px 6px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  min-width: 0;
+}
+
+.trend-card.bull {
+  border-color: var(--up-bg);
+  box-shadow: inset 0 1px 0 var(--up-bg);
+  background: linear-gradient(180deg, var(--up-bg) 0%, rgba(11, 14, 20, 0.88) 72%);
+}
+
+.trend-card.bear {
+  border-color: var(--down-bg);
+  box-shadow: inset 0 1px 0 var(--down-bg);
+  background: linear-gradient(180deg, var(--down-bg) 0%, rgba(11, 14, 20, 0.88) 72%);
+}
+
+.trend-card-label {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.trend-card-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.trend-card-val {
+  font-size: clamp(13px, 3.6vw, 17px);
+  font-weight: 700;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.trend-card-suf {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.trend-arrow {
+  font-size: 0.9em;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.trend-arrow.bull { color: var(--up); }
+.trend-arrow.bear { color: var(--down); }
+.trend-arrow.neutral { color: var(--text-muted); }
+
+.trend-card-status {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.trend-card-status.bull { color: var(--up); }
+.trend-card-status.bear { color: var(--down); }
+.trend-card-status.neutral { color: var(--text-muted); }
+
+/* 5. Financials & Market Importance Panel */
+.fin-imp-summary {
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.68);
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+  color: var(--text-primary);
+}
+
+.fin-imp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.fin-imp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  min-width: 0;
+}
+
+.fin-imp-head {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--cat-amber);
+}
+
+@media (max-width: 960px) {
+  /* Multi-timeframe strip: smooth 1-row horizontal swipe on phones */
+  .trend-tf-strip {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 5px;
+    padding-bottom: 1px;
+  }
+  .trend-tf-strip::-webkit-scrollbar { display: none; }
+
+  .trend-tf-cell {
+    flex: 0 0 auto;
+    min-width: 56px;
+    padding: 6px 6px;
+    gap: 4px;
+  }
+
+  .trend-pill {
+    padding: 2px 6px;
+    font-size: clamp(10.5px, 2.9vw, 12px);
+  }
+
+  .trend-hist-strip {
+    gap: 4px;
+    padding: 6px 5px;
+  }
+
+  .trend-hist-cell {
+    padding: 4px 2px;
+    gap: 4px;
+  }
+
+  .trend-hist-date {
+    font-size: clamp(10px, 2.8vw, 11.5px);
+  }
+
+  .trend-summary-box {
+    padding: 8px 10px;
+  }
+
+  .trend-summary-row {
+    grid-template-columns: minmax(68px, 1fr) auto auto auto;
+    gap: 6px 8px;
+  }
+
+  .trend-sum-label,
+  .trend-sum-cnt {
+    font-size: clamp(11.5px, 3.3vw, 13.5px);
+  }
+
+  .trend-cards-grid {
+    gap: 5px;
+  }
+
+  .trend-card {
+    padding: 7px 4px;
+    gap: 2px;
+  }
+
+  .trend-card-label {
+    font-size: clamp(10.5px, 2.9vw, 12px);
+  }
+
+  .trend-card-sub {
+    display: none;
+  }
+
+  .trend-card-val {
+    font-size: clamp(12.5px, 3.6vw, 15px);
+  }
+
+  .trend-card-status {
+    font-size: clamp(10.5px, 2.9vw, 12px);
+  }
+
+  /* Financials: show all 4 top metrics in a neat 2x2 grid & stack 3 market-importance cards cleanly */
+  .fin-wrap .ob-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
+
+  .fin-wrap .ob-metrics-grid > * {
+    flex: none;
+    min-width: 0;
+    padding: 9px 10px;
+  }
+
+  .fin-imp-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+}
+
+

@@ -7,11 +7,14 @@ import {
   CrosshairMode,
 } from 'lightweight-charts';
 
-function formatTaipeiTime(unixSec, isDaily) {
+function formatTaipeiTime(unixSec, mode) {
   const d = new Date((unixSec + 8 * 3600) * 1000);
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
-  if (isDaily) {
+  if (mode === '1mo') {
+    return `${d.getUTCFullYear()}-${mm}`;
+  }
+  if (mode === true || mode === '1d' || mode === '1wk') {
     return `${d.getUTCFullYear()}-${mm}-${dd}`;
   }
   const hh = String(d.getUTCHours()).padStart(2, '0');
@@ -318,7 +321,7 @@ export class ChartPanel {
   setData(bars, indicators, interval) {
     this.bars = bars || [];
     this.indicators = indicators;
-    this.isDaily = interval === '1d' || interval === '1wk';
+    this.isDaily = interval === '1mo' ? '1mo' : (interval === '1d' || interval === '1wk');
     this._renderSeriesData();
     this._applyOverlayVisibility();
     this.mainChart.timeScale().fitContent();

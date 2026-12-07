@@ -1,6 +1,6 @@
 import { getHistory } from './_lib/market.js';
 
-const ALLOWED_INTERVALS = new Set(['1m', '5m', '15m', '30m', '60m', '1d', '1wk']);
+const ALLOWED_INTERVALS = new Set(['1m', '5m', '15m', '30m', '60m', '1d', '1wk', '1mo']);
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');

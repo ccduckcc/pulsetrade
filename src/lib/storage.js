@@ -55,6 +55,7 @@ export const DEFAULT_WORKSPACE = {
   interval: '1m',
   perfRange: '1d',         // '1d' | '5d' | '10d' | '30d'
   brokerPeriod: '1',       // '1' (1d) | '2' (5d) | '3' (10d) | '4' (20d)
+  trendTf: '1d',           // '1m' | '5m' | '15m' | '30m' | '60m' | '1d' | '1wk' | '1mo'
   showInlineOrderBook: false,
   symbolIntervals: {},     // remembers last-used timeframe per symbol
   marketFilter: 'ALL',
@@ -146,6 +147,7 @@ export const store = {
       interval: ws.interval,
       perfRange: ws.perfRange || '1d',
       brokerPeriod: ws.brokerPeriod || '1',
+      trendTf: ws.trendTf || '1d',
       showInlineOrderBook: !!ws.showInlineOrderBook,
       symbolIntervals: ws.symbolIntervals || {},
       marketFilter: ws.marketFilter,

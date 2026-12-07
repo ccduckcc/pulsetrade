@@ -600,14 +600,15 @@ async function fetchTaifexHistory(symbolKey, interval) {
   const spec = TAIFEX_PRODUCTS[symbolKey];
   if (!spec) throw new Error(`Unknown TAIFEX product: ${symbolKey}`);
 
-  // For daily/weekly K-lines, use ^TWII from Yahoo Finance as long-term reference
-  if (interval === '1d' || interval === '1wk') {
-    const ref = await fetchYahooHistory('^TWII', interval, interval === '1d' ? '1y' : '5y');
+  // For daily/weekly/monthly K-lines, use ^TWII from Yahoo Finance as long-term reference
+  if (interval === '1d' || interval === '1wk' || interval === '1mo') {
+    const refRange = interval === '1d' ? '2y' : interval === '1wk' ? '5y' : '10y';
+    const ref = await fetchYahooHistory('^TWII', interval, refRange);
     return {
       ...ref,
       symbol: symbolKey,
       name: spec.name,
-      referenceNote: '日線 / 週線以台灣加權指數 (^TWII) 作為中長期趨勢參考',
+      referenceNote: '日線 / 週線 / 月線以台灣加權指數 (^TWII) 作為中長期趨勢參考',
     };
   }
 
@@ -675,9 +676,10 @@ async function fetchYahooHistory(symbol, interval = '15m', range) {
     '5m': '5d',
     '15m': '5d',
     '30m': '1mo',
-    '60m': '1mo',
-    '1d': '1y',
+    '60m': '3mo',
+    '1d': '2y',
     '1wk': '5y',
+    '1mo': '10y',
   };
   const effectiveRange = range || defaultRangeMap[interval] || '5d';
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];

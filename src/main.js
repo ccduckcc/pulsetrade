@@ -31,6 +31,7 @@ const TIMEFRAMES = [
   { id: '60m', label: '60分' },
   { id: '1d',  label: '日K' },
   { id: '1wk', label: '週K' },
+  { id: '1mo', label: '月K' },
 ];
 
 const MARKET_CATEGORIES = [
@@ -71,12 +72,13 @@ const savedWorkspace = store.getWorkspace();
 
 const state = {
   view: savedWorkspace.view || 'terminal',
-  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'orderbook' | 'brokers' | 'perf' | 'advisor' | 'earnings' | 'news'
+  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'perf' | 'trend' | 'orderbook' | 'brokers' | 'advisor' | 'financials' | 'earnings' | 'news'
   mobileTab: savedWorkspace.mobileTab || 'chart',
   activeSymbol: savedWorkspace.activeSymbol || 'TXF:NIGHT',
   interval: savedWorkspace.interval || '1m',
   perfRange: savedWorkspace.perfRange || '1d',
   brokerPeriod: savedWorkspace.brokerPeriod || '1',
+  trendTf: savedWorkspace.trendTf || '1d',
   showInlineOrderBook: !!savedWorkspace.showInlineOrderBook,
   symbolIntervals: savedWorkspace.symbolIntervals || {},
   marketFilter: savedWorkspace.marketFilter || 'ALL',
@@ -101,12 +103,16 @@ const state = {
   earningsData: null,
   perfData: null,
   brokerData: null,
+  trendData: null,
+  financialsData: null,
   loadingQuotes: false,
   loadingChart: false,
   loadingNews: false,
   loadingEarnings: false,
   loadingPerf: false,
   loadingBrokers: false,
+  loadingTrend: false,
+  loadingFinancials: false,
   lastUpdated: null,
   deferredInstallPrompt: null,
   editingPortfolioId: null,
@@ -702,6 +708,57 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
   }
 }
 
+async function fetchTrend(symbol = state.activeSymbol) {
+  state.loadingTrend = true;
+  state.trendData = null;
+  if (state.detailTab === 'trend') renderTrendPanel();
+
+  try {
+    const data = await fetchLiveJson(`/api/trend?symbol=${encodeURIComponent(symbol)}`);
+    if (symbol !== state.activeSymbol) return;
+    state.trendData = data;
+    if (!data?.timeframes?.[state.trendTf]?.ready && data?.defaultTf) {
+      state.trendTf = data.defaultTf;
+    }
+  } catch (err) {
+    console.warn('fetchTrend error:', err);
+    if (symbol === state.activeSymbol) {
+      state.trendData = { symbol, error: err.message, matrix: [], timeframes: {} };
+    }
+  } finally {
+    state.loadingTrend = false;
+    renderDetailTabBadges();
+    if (state.detailTab === 'trend') renderTrendPanel();
+  }
+}
+
+async function fetchFinancials(symbol = state.activeSymbol) {
+  state.loadingFinancials = true;
+  state.financialsData = null;
+  if (state.detailTab === 'financials') renderFinancialsPanel();
+
+  const q = state.quotes[symbol];
+  const watchMeta = state.watchlist.find(w => w.symbol === symbol);
+  const name = q?.name || watchMeta?.name || '';
+
+  try {
+    const data = await fetchLiveJson(
+      `/api/financials?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`
+    );
+    if (symbol !== state.activeSymbol) return;
+    state.financialsData = data;
+  } catch (err) {
+    console.warn('fetchFinancials error:', err);
+    if (symbol === state.activeSymbol) {
+      state.financialsData = { symbol, error: err.message };
+    }
+  } finally {
+    state.loadingFinancials = false;
+    renderDetailTabBadges();
+    if (state.detailTab === 'financials') renderFinancialsPanel();
+  }
+}
+
 function evaluatePriceAlerts() {
   let changed = false;
   const triggered = [];
@@ -984,11 +1041,12 @@ function mountShell() {
                 <div class="detail-nav-group cat-blue">
                   <div class="detail-group-head">
                     <span class="detail-group-label">📊 即時看盤</span>
-                    <span class="detail-group-hint">走勢・漲幅・五檔</span>
+                    <span class="detail-group-hint">K線・漲幅・趨勢・五檔</span>
                   </div>
-                  <div class="detail-group-pills cols-3">
+                  <div class="detail-group-pills cols-4">
                     <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線</button>
                     <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅</button>
+                    <button class="detail-tab ${state.detailTab === 'trend' ? 'active' : ''}" data-dtab="trend">🧭 趨勢 <span class="badge-count" id="badge-trend">--</span></button>
                     <button class="detail-tab ${state.detailTab === 'orderbook' ? 'active' : ''}" data-dtab="orderbook">📋 五檔 <span class="badge-count" id="badge-orderbook">正常</span></button>
                   </div>
                 </div>
@@ -1006,10 +1064,11 @@ function mountShell() {
 
                 <div class="detail-nav-group cat-green">
                   <div class="detail-group-head">
-                    <span class="detail-group-label">📰 情報與新聞</span>
-                    <span class="detail-group-hint">法說・重大事件</span>
+                    <span class="detail-group-label">📑 財報與情報</span>
+                    <span class="detail-group-hint">財報・法說・新聞</span>
                   </div>
-                  <div class="detail-group-pills cols-2">
+                  <div class="detail-group-pills cols-3">
+                    <button class="detail-tab ${state.detailTab === 'financials' ? 'active' : ''}" data-dtab="financials">📑 財報 <span class="badge-count" id="badge-financials">--</span></button>
                     <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說 <span class="badge-count" id="badge-earnings">0</span></button>
                     <button class="detail-tab ${state.detailTab === 'news' ? 'active' : ''}" data-dtab="news">📰 新聞 <span class="badge-count" id="badge-events">0</span></button>
                   </div>
@@ -1020,7 +1079,7 @@ function mountShell() {
               <div id="dtab-chart" class="tab-content-wrap">
                 <div class="section-block cat-blue">
                   <div class="section-block-head">
-                    <span class="section-block-title">📈 K 線走勢與技術指標</span>
+                    <span class="section-block-title">📈 K 線走勢與技術指標（含月K / 月線）</span>
                     <span class="section-major-tag">即時看盤</span>
                   </div>
                   <div class="chart-toolbar">
@@ -1033,7 +1092,7 @@ function mountShell() {
                     <div class="toolbar-sub-group">
                       <span class="sub-item-tag">指標</span>
                       <div class="overlay-group" id="overlay-group">
-                        <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA 均線</button>
+                        <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA/月線</button>
                         <button class="ind-btn ${state.overlays.bb ? 'active' : ''}" data-ind="bb">布林</button>
                         <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
                         <button class="ind-btn ${state.overlays.rsi ? 'active' : ''}" data-ind="rsi">RSI</button>
@@ -1062,6 +1121,9 @@ function mountShell() {
                   <div class="inline-ob-panel ${state.showInlineOrderBook ? '' : 'hidden'}" id="inline-ob-panel"></div>
                 </div>
               </div>
+
+              <!-- Sub-Tab: Multi-Timeframe Trend Analysis (趨勢分析) -->
+              <div id="dtab-trend" class="tab-content-wrap" style="display:none"></div>
 
               <!-- Sub-Tab 2: 5-Level Order Book & Volume Anomaly Monitor -->
               <div id="dtab-orderbook" class="tab-content-wrap" style="display:none"></div>
@@ -1092,6 +1154,9 @@ function mountShell() {
 
               <!-- Sub-Tab 5: Buy/Sell Signal Advisor -->
               <div id="dtab-advisor" class="tab-content-wrap" style="display:none"></div>
+
+              <!-- Sub-Tab: Company Financial Analysis & Market Importance (公司財報分析與市場重要性) -->
+              <div id="dtab-financials" class="tab-content-wrap" style="display:none"></div>
 
               <!-- Sub-Tab 6: Earnings Call Summary (法說會重點整理) -->
               <div id="dtab-earnings" class="tab-content-wrap" style="display:none"></div>
@@ -1304,10 +1369,12 @@ function bindGlobalEvents() {
     fetchQuotes();
     fetchHistory();
     fetchPerformance();
+    fetchTrend();
+    fetchFinancials();
     fetchBrokers();
     fetchNews();
     fetchEarnings();
-    showToast('已更新', '正在同步最新即時報價、五檔、分點籌碼、K 線與新聞', 'info');
+    showToast('已更新', '正在同步最新報價、趨勢、財報、五檔、分點與新聞', 'info');
   });
 
   // Auto-refresh immediately when returning to the PWA from background
@@ -1500,16 +1567,20 @@ function switchDetailTab(tab, save = true) {
     activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
   }
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
+  document.getElementById('dtab-trend').style.display = tab === 'trend' ? '' : 'none';
   document.getElementById('dtab-orderbook').style.display = tab === 'orderbook' ? '' : 'none';
   document.getElementById('dtab-brokers').style.display = tab === 'brokers' ? '' : 'none';
   document.getElementById('dtab-perf').style.display = tab === 'perf' ? '' : 'none';
   document.getElementById('dtab-advisor').style.display = tab === 'advisor' ? '' : 'none';
+  document.getElementById('dtab-financials').style.display = tab === 'financials' ? '' : 'none';
   document.getElementById('dtab-earnings').style.display = tab === 'earnings' ? '' : 'none';
   document.getElementById('dtab-news').style.display = tab === 'news' ? '' : 'none';
 
   if (tab === 'chart') {
     renderInlineOrderBook();
     setTimeout(() => chartPanel?.resize(), 20);
+  } else if (tab === 'trend') {
+    renderTrendPanel();
   } else if (tab === 'orderbook') {
     renderOrderBookPanel();
   } else if (tab === 'brokers') {
@@ -1519,11 +1590,330 @@ function switchDetailTab(tab, save = true) {
     setTimeout(() => perfChart?.resize(), 20);
   } else if (tab === 'advisor') {
     renderAdvisorPanel();
+  } else if (tab === 'financials') {
+    renderFinancialsPanel();
   } else if (tab === 'earnings') {
     renderEarningsPanel();
   } else if (tab === 'news') {
     renderNewsPanel();
   }
+}
+
+function renderTrendPanel() {
+  const el = document.getElementById('dtab-trend');
+  if (!el) return;
+
+  const data = state.trendData;
+  if (state.loadingTrend && !data) {
+    el.innerHTML = `<div class="empty-state">正在即時計算多週期（1分～月線）趨勢矩陣、6 大均線與 6 大技術指標...</div>`;
+    return;
+  }
+
+  if (!data || !data.matrix?.length) {
+    el.innerHTML = `<div class="empty-state">暫無趨勢分析資料，請點擊重新整理。</div>`;
+    return;
+  }
+
+  const tfKey = data.timeframes?.[state.trendTf]?.ready ? state.trendTf : (data.defaultTf || '1d');
+  const tf = data.timeframes?.[tfKey];
+
+  const slopeArrow = slope =>
+    slope === 'up'
+      ? '<span class="trend-arrow bull">↑</span>'
+      : slope === 'down'
+      ? '<span class="trend-arrow bear">↓</span>'
+      : '<span class="trend-arrow neutral">·</span>';
+
+  const renderMetricCard = c => `
+    <div class="trend-card ${c.tone}">
+      <div class="trend-card-label">${escHtml(c.label)}${c.sub ? `<span class="trend-card-sub"> ${escHtml(c.sub)}</span>` : ''}</div>
+      <div class="trend-card-val mono">
+        ${c.value != null ? fmtPrice(c.value) : '--'}${c.suffix ? `<span class="trend-card-suf">${escHtml(c.suffix)}</span>` : ''}
+        ${slopeArrow(c.slope)}
+      </div>
+      <div class="trend-card-status ${c.tone}">${escHtml(c.status)}</div>
+    </div>
+  `;
+
+  el.innerHTML = `
+    <div class="trend-wrap">
+      <div class="section-block cat-blue">
+        <div class="section-block-head">
+          <span class="section-block-title">🧭 多週期趨勢分析</span>
+          <div style="display:flex;align-items:center;gap:8px">
+            ${tf?.updatedAt ? `<span class="mono text-muted fs-xs">${escHtml(tf.updatedAt)}</span>` : ''}
+            <button type="button" class="btn-ghost" id="btn-reload-trend">🔄</button>
+          </div>
+        </div>
+        <div class="section-block-body" style="gap:10px">
+          <!-- Multi-Timeframe Matrix Strip (1分 / 5分 / 15分 / 30分 / 60分 / 日 / 週 / 月) -->
+          <div class="trend-tf-strip" id="trend-tf-strip">
+            ${data.matrix.map(m => `
+              <button type="button" class="trend-tf-cell ${m.id === tfKey ? 'active' : ''}" data-trend-tf="${escHtml(m.id)}" ${!m.ready ? 'disabled' : ''}>
+                <span class="trend-tf-name">${escHtml(m.label)}</span>
+                <span class="trend-pill ${m.tone}">${escHtml(m.verdict)}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          ${tf && tf.ready ? `
+            <!-- Recent 5-Bar Trend History Strip -->
+            <div class="trend-hist-strip">
+              ${tf.history5.map(h => `
+                <div class="trend-hist-cell ${h.isLatest ? 'latest' : ''}">
+                  <div class="trend-hist-date mono">${escHtml(h.dateLabel)}</div>
+                  <div class="trend-pill ${h.tone}">${escHtml(h.label)}</div>
+                </div>
+              `).join('')}
+            </div>
+
+            <!-- Two-Line Summary (移動平均線 / 技術分析 強弱家數統計) -->
+            <div class="trend-summary-box">
+              <div class="trend-summary-row">
+                <span class="trend-sum-label">移動平均線</span>
+                <span class="trend-pill ${tf.maSummary.tone}">${escHtml(tf.maSummary.label)}</span>
+                <span class="mono trend-sum-cnt bull">強(${tf.maSummary.bull})</span>
+                <span class="mono trend-sum-cnt bear">弱(${tf.maSummary.bear})</span>
+              </div>
+              <div class="trend-summary-row">
+                <span class="trend-sum-label">技術分析</span>
+                <span class="trend-pill ${tf.techSummary.tone}">${escHtml(tf.techSummary.label)}</span>
+                <span class="mono trend-sum-cnt bull">強(${tf.techSummary.bull})</span>
+                <span class="mono trend-sum-cnt bear">弱(${tf.techSummary.bear})</span>
+              </div>
+            </div>
+
+            <!-- 6 Moving Averages 3x2 Grid (含 MA20 月線 / MA60 季線 / MA120 半年線 / MA240 年線) -->
+            <div>
+              <div class="trend-sub-bar">移動平均線（週 / 雙週 / 月線 / 季線 / 半年線 / 年線）</div>
+              <div class="trend-cards-grid">
+                ${tf.maCards.map(renderMetricCard).join('')}
+              </div>
+            </div>
+
+            <!-- 6 Technical Indicators 3x2 Grid (軌道 / KD / MACD / RSI / DMI / 威廉) -->
+            <div>
+              <div class="trend-sub-bar">技術指標分析（軌道 / KD / MACD / RSI / DMI / 威廉）</div>
+              <div class="trend-cards-grid">
+                ${tf.techCards.map(renderMetricCard).join('')}
+              </div>
+            </div>
+          ` : `
+            <div class="empty-state sub-empty">此週期暫無足夠 K 線資料，請點選上方其他週期（如 日 / 週 / 月）。</div>
+          `}
+        </div>
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll('[data-trend-tf]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.trendTf = btn.dataset.trendTf;
+      persistWorkspace();
+      renderTrendPanel();
+    });
+  });
+
+  document.getElementById('btn-reload-trend')?.addEventListener('click', () => fetchTrend());
+}
+
+function renderFinancialsPanel() {
+  const el = document.getElementById('dtab-financials');
+  if (!el) return;
+
+  const data = state.financialsData;
+  if (state.loadingFinancials && !data) {
+    el.innerHTML = `<div class="empty-state">正在即時抓取官方月營收、季報損益、估值指標與市場重要性分析...</div>`;
+    return;
+  }
+
+  if (!data || data.error) {
+    el.innerHTML = `
+      <div class="empty-state">
+        暫時無法讀取財報分析：${escHtml(data?.error || '請稍後重試')}
+        <div style="margin-top:12px"><button type="button" class="btn-ghost" id="btn-retry-fin">重新整理</button></div>
+      </div>
+    `;
+    document.getElementById('btn-retry-fin')?.addEventListener('click', () => fetchFinancials());
+    return;
+  }
+
+  const rev = data.monthlyRevenue;
+  const inc = data.twIncome;
+  const val = data.valuation;
+  const qtrs = data.quarters || [];
+  const imp = data.marketImportance || {};
+  const highlights = data.highlights || [];
+  const news = data.reportNews || [];
+
+  const fmtPctSign = v => (v == null ? '--' : `${v > 0 ? '+' : ''}${v}%`);
+  const toneCls = t => (t === 'bull' || t === 'bullish' ? 'up' : t === 'bear' || t === 'bearish' ? 'down' : 'flat');
+
+  el.innerHTML = `
+    <div class="fin-wrap">
+      <!-- 大項 1: 財報趨勢與核心數據 -->
+      <div class="section-block cat-purple">
+        <div class="section-block-head">
+          <span class="section-block-title">📑 公司財報趨勢分析</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span class="source-badge">${escHtml(data.industry)}</span>
+            <span class="trend-pill ${data.trendVerdict?.tone || 'neutral'}">${escHtml(data.trendVerdict?.label || '分析中')}</span>
+            <button type="button" class="btn-ghost" id="btn-reload-fin">🔄</button>
+          </div>
+        </div>
+        <div class="section-block-body">
+          ${(rev || inc || val) ? `
+            <div class="ob-metrics-grid mono">
+              ${rev ? `
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">最新單月營收（${escHtml(rev.monthLabel)}）</div>
+                  <div class="ob-metric-val">${escHtml(rev.revenueLabel)}</div>
+                  <div class="ob-metric-sub">
+                    年增 <b class="text-${dirClass(rev.yoyPct)}">${fmtPctSign(rev.yoyPct)}</b> · 月增 <b class="text-${dirClass(rev.momPct)}">${fmtPctSign(rev.momPct)}</b>
+                  </div>
+                </div>
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">今年累計營收</div>
+                  <div class="ob-metric-val">${escHtml(rev.cumRevenueLabel)}</div>
+                  <div class="ob-metric-sub">累計年增 <b class="text-${dirClass(rev.cumYoyPct)}">${fmtPctSign(rev.cumYoyPct)}</b></div>
+                </div>
+              ` : ''}
+              ${inc ? `
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">官方累計 EPS（${escHtml(inc.periodLabel)}）</div>
+                  <div class="ob-metric-val text-${dirClass(inc.eps)}">${inc.eps != null ? `${inc.eps} 元` : '--'}</div>
+                  <div class="ob-metric-sub">營益率 ${inc.opMarginPct ?? '--'}% · 淨利率 ${inc.netMarginPct ?? '--'}%</div>
+                </div>
+              ` : ''}
+              ${val ? `
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">估值與現金殖利率</div>
+                  <div class="ob-metric-val">PE ${val.pe ?? '--'}x</div>
+                  <div class="ob-metric-sub">PB ${val.pb ?? '--'}x · 殖利率 ${val.dividendYield != null ? `${val.dividendYield}%` : '--'}</div>
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+
+          ${qtrs.length ? `
+            <div>
+              <div class="sub-section-head">
+                <span class="sub-item-tag">季度趨勢</span>
+                <span>近 ${qtrs.length} 季營收、三率與 EPS 變化（${escHtml(data.currency)}）</span>
+              </div>
+              <div class="ob-card">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>季度</th>
+                        <th class="num-col">營業收入</th>
+                        <th class="num-col">季增 / 年增</th>
+                        <th class="num-col">毛利率</th>
+                        <th class="num-col">營益率</th>
+                        <th class="num-col">單季 EPS</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${[...qtrs].reverse().map(q => `
+                        <tr>
+                          <td class="mono" style="font-weight:700">${escHtml(q.label)}</td>
+                          <td class="num-col mono">${escHtml(q.revenueLabel)}</td>
+                          <td class="num-col mono">
+                            <span class="text-${dirClass(q.revQoQPct)}">${fmtPctSign(q.revQoQPct)}</span>
+                            <span class="text-muted"> / </span>
+                            <span class="text-${dirClass(q.revYoYPct)}">${fmtPctSign(q.revYoYPct)}</span>
+                          </td>
+                          <td class="num-col mono">${q.grossMarginPct != null ? `${q.grossMarginPct}%` : '--'}</td>
+                          <td class="num-col mono">${q.opMarginPct != null ? `${q.opMarginPct}%` : '--'}</td>
+                          <td class="num-col mono text-${dirClass(q.eps)}" style="font-weight:700">${q.eps != null ? q.eps : '--'}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- 大項 2: 財報分析重點整理 -->
+      <div class="section-block cat-blue">
+        <div class="section-block-head">
+          <span class="section-block-title">📌 財報核心重點整理</span>
+          <span class="section-major-tag">共 ${highlights.length} 項重點</span>
+        </div>
+        <div class="section-block-body">
+          <div class="event-cards-grid">
+            ${highlights.map(h => `
+              <div class="event-card ${h.tone === 'bullish' ? 'bullish' : h.tone === 'bearish' ? 'bearish' : 'catalyst'}">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span class="impact-chip ${h.tone === 'bullish' ? 'bullish' : h.tone === 'bearish' ? 'bearish' : 'catalyst'}">${escHtml(h.tag)}</span>
+                  <span class="mono fs-xs text-${toneCls(h.tone)}">${h.tone === 'bullish' ? '正向動能' : h.tone === 'bearish' ? '留意風險' : '重點觀察'}</span>
+                </div>
+                <div class="card-title-md">${escHtml(h.title)}</div>
+                <div class="card-desc-sm">${escHtml(h.detail)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- 大項 3: 對於市場與產業的重要性 -->
+      <div class="section-block cat-amber">
+        <div class="section-block-head">
+          <span class="section-block-title">🌍 對市場與產業的重要性</span>
+          <span class="section-major-tag">${escHtml(imp.tier || '市場角色')}</span>
+        </div>
+        <div class="section-block-body">
+          <div class="fin-imp-summary">${escHtml(imp.summary || '')}</div>
+          <div class="fin-imp-grid">
+            <div class="fin-imp-card">
+              <div class="fin-imp-head">🏛️ 對大盤指數的影響</div>
+              <div class="card-desc-sm">${escHtml(imp.indexImpact || '')}</div>
+            </div>
+            <div class="fin-imp-card">
+              <div class="fin-imp-head">🔗 對上下游產業鏈的牽動</div>
+              <div class="card-desc-sm">${escHtml(imp.chainImpact || '')}</div>
+            </div>
+            <div class="fin-imp-card">
+              <div class="fin-imp-head">🎯 市場法人必看風向球</div>
+              <div class="card-desc-sm">${escHtml(imp.watchPoints || '')}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${news.length ? `
+        <!-- 大項 4: 最新財報與營收新聞 -->
+        <div class="section-block cat-green">
+          <div class="section-block-head">
+            <span class="section-block-title">📰 最新財報 / 營收相關新聞</span>
+            <span class="section-major-tag">${news.length} 則</span>
+          </div>
+          <div class="section-block-body">
+            <div class="news-list">
+              ${news.map(item => `
+                <a class="news-item" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                  <div style="flex:1;min-width:0">
+                    <div class="news-title">${escHtml(item.title)}</div>
+                    <div class="news-meta">
+                      <span>${escHtml(item.source)}</span>
+                      <span class="mono">${escHtml(fmtRelTime(item.timestamp))}</span>
+                    </div>
+                  </div>
+                  <span class="news-link-btn">閱讀 ↗</span>
+                </a>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  document.getElementById('btn-reload-fin')?.addEventListener('click', () => fetchFinancials());
 }
 
 function renderBrokersPanel() {
@@ -2334,7 +2724,7 @@ function selectSymbol(symbol, meta) {
     state.interval = state.symbolIntervals[symbol];
   } else {
     const isTaifex = symbol.includes(':NIGHT') || symbol.includes(':DAY');
-    if (isTaifex && (state.interval === '1d' || state.interval === '1wk')) {
+    if (isTaifex && (state.interval === '1d' || state.interval === '1wk' || state.interval === '1mo')) {
       state.interval = '1m';
     } else if (!isTaifex && state.interval === '1m') {
       state.interval = '15m';
@@ -2357,6 +2747,8 @@ function selectSymbol(symbol, meta) {
   renderQuoteHero();
   fetchHistory(symbol, state.interval);
   fetchPerformance(symbol);
+  fetchTrend(symbol);
+  fetchFinancials(symbol);
   fetchBrokers(symbol, state.brokerPeriod);
   fetchNews(symbol);
   fetchEarnings(symbol);
@@ -2380,6 +2772,14 @@ function updateAlertBadge() {
 }
 
 function renderDetailTabBadges() {
+  const trBadge = document.getElementById('badge-trend');
+  if (trBadge) {
+    const tfKey = state.trendData?.timeframes?.[state.trendTf]?.ready
+      ? state.trendTf
+      : (state.trendData?.defaultTf || '1d');
+    const verdict = state.trendData?.timeframes?.[tfKey]?.overall?.label;
+    trBadge.textContent = verdict || '--';
+  }
   const obBadge = document.getElementById('badge-orderbook');
   if (obBadge) {
     const rep = state.activeVolumeReport;
@@ -2394,6 +2794,11 @@ function renderDetailTabBadges() {
   const advBadge = document.getElementById('badge-advisor');
   if (advBadge) {
     advBadge.textContent = state.signal?.ready ? state.signal.rating : '--';
+  }
+  const finBadge = document.getElementById('badge-financials');
+  if (finBadge) {
+    const lbl = state.financialsData?.trendVerdict?.label;
+    finBadge.textContent = lbl ? lbl.slice(0, 4) : '--';
   }
   const earnBadge = document.getElementById('badge-earnings');
   if (earnBadge) {
@@ -2669,8 +3074,8 @@ function renderChartLegend(point) {
     <span>收 <b>${fmtPrice(p.close)}</b></span>
     <span>量 <b>${fmtVol(p.volume)}</b></span>
     ${p.ma5 != null ? `<span style="color:#F59E0B">MA5 ${fmtPrice(p.ma5)}</span>` : ''}
-    ${p.ma20 != null ? `<span style="color:#38BDF8">MA20 ${fmtPrice(p.ma20)}</span>` : ''}
-    ${p.ma60 != null ? `<span style="color:#E2E8F0">MA60 ${fmtPrice(p.ma60)}</span>` : ''}
+    ${p.ma20 != null ? `<span style="color:#38BDF8">月線(MA20) ${fmtPrice(p.ma20)}</span>` : ''}
+    ${p.ma60 != null ? `<span style="color:#E2E8F0">季線(MA60) ${fmtPrice(p.ma60)}</span>` : ''}
   `;
 
   const rsiVal = lastInd(state.indicators?.rsi);
@@ -3630,6 +4035,8 @@ function bindNativeServerModal() {
       fetchQuotes();
       fetchHistory(state.activeSymbol, state.interval);
       fetchPerformance(state.activeSymbol);
+      fetchTrend(state.activeSymbol);
+      fetchFinancials(state.activeSymbol);
       fetchBrokers(state.activeSymbol, state.brokerPeriod);
       fetchNews(state.activeSymbol);
       fetchEarnings(state.activeSymbol);
@@ -3648,6 +4055,8 @@ if (!needsRemoteApiBase() || getApiBase()) {
   fetchQuotes();
   fetchHistory(state.activeSymbol, state.interval);
   fetchPerformance(state.activeSymbol);
+  fetchTrend(state.activeSymbol);
+  fetchFinancials(state.activeSymbol);
   fetchBrokers(state.activeSymbol, state.brokerPeriod);
   fetchNews(state.activeSymbol);
   fetchEarnings(state.activeSymbol);
