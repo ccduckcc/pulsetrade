@@ -926,7 +926,7 @@ function mountShell() {
 
           <div class="topbar-actions">
             <button class="ctrl-btn primary" id="btn-open-search" title="支援中文搜尋全市場台美股與期貨 (快捷鍵 /)">
-              🔍 搜尋
+              🔍<span class="search-btn-txt"> 搜尋</span>
             </button>
             <button class="ctrl-btn font-btn" id="btn-font-scale" title="一鍵切換字體大小（2x / 1.5x / 標準）">
               ${getFontScaleLabel(state.settings.fontScale || 'xl')}

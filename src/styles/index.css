@@ -3248,9 +3248,322 @@ html, body {
   .toast-stack {
     top: auto;
     bottom: calc(74px + env(safe-area-inset-bottom));
-    left: 10px;
-    right: 10px;
+    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
     max-width: none;
   }
 }
 
+/* =====================================================================
+   Universal Zero-Clipping Responsive Engine (Fits EVERY Phone Resolution)
+   Handles 320px (SE) / 360px / 375px / 390px / 430px / Landscape / Notches
+   ===================================================================== */
+html, body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.shell,
+.topbar,
+.workspace,
+.terminal-grid,
+.main-col,
+.panel,
+.tab-content-wrap,
+.section-block,
+.section-block-body,
+.two-col-view,
+.advisor-grid,
+.ob-card,
+.perf-chart-box,
+.broker-table-card,
+.table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Safe-area horizontal padding for curved/notched phones & landscape orientation */
+.topbar-main {
+  padding-left: max(10px, env(safe-area-inset-left, 0px));
+  padding-right: max(10px, env(safe-area-inset-right, 0px));
+}
+
+.mobile-nav {
+  padding-left: max(6px, env(safe-area-inset-left, 0px));
+  padding-right: max(6px, env(safe-area-inset-right, 0px));
+}
+
+/* CRITICAL CSS Grid Fix: NEVER let 1fr (= minmax(auto, 1fr)) or fixed minmax(310px) exceed 100% width! */
+.factors-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+}
+
+.event-cards-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
+}
+
+.earnings-topics-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+}
+
+.ob-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.ob-col,
+.ob-row,
+.event-banner-left,
+.vol-alert-banner-left,
+.quote-identity,
+.quote-title-row,
+.section-block-title,
+.earnings-bullet,
+.news-item,
+.factor-card,
+.event-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Fluid Resolution-Adaptive Font Scaling on Mobile (automatically shrinks slightly on 320-360px phones) */
+@media (max-width: 960px) {
+  :root,
+  html[data-font-scale="xl"] {
+    --fs-xs: clamp(11px, 3.1vw, 13px);
+    --fs-sm: clamp(13px, 3.6vw, 15px);
+    --fs-base: clamp(14px, 4.1vw, 17px);
+    --fs-md: clamp(16px, 4.6vw, 19px);
+    --fs-lg: clamp(17px, 5vw, 21px);
+    --fs-xl: clamp(20px, 6vw, 25px);
+    --fs-hero: clamp(24px, 7.6vw, 34px);
+  }
+
+  html[data-font-scale="lg"] {
+    --fs-xs: clamp(10.5px, 2.8vw, 12px);
+    --fs-sm: clamp(12px, 3.3vw, 14px);
+    --fs-base: clamp(13px, 3.7vw, 15px);
+    --fs-md: clamp(14.5px, 4.1vw, 17px);
+    --fs-lg: clamp(16px, 4.5vw, 19px);
+    --fs-xl: clamp(18px, 5.2vw, 22px);
+    --fs-hero: clamp(22px, 6.8vw, 30px);
+  }
+
+  html[data-font-scale="normal"] {
+    --fs-xs: clamp(10px, 2.6vw, 11px);
+    --fs-sm: clamp(11px, 3vw, 12px);
+    --fs-base: clamp(12px, 3.3vw, 14px);
+    --fs-md: clamp(13px, 3.7vw, 15px);
+    --fs-lg: clamp(15px, 4.1vw, 17px);
+    --fs-xl: clamp(17px, 4.8vw, 20px);
+    --fs-hero: clamp(20px, 6.2vw, 28px);
+  }
+
+  /* Guarantee single-column CSS grids CANNOT widen past viewport */
+  .terminal-grid,
+  .two-col-view,
+  .advisor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace {
+    padding-left: max(6px, env(safe-area-inset-left, 0px));
+    padding-right: max(6px, env(safe-area-inset-right, 0px));
+  }
+
+  /* Prevent topbar clipping on ALL phone widths */
+  .brand {
+    min-width: 0;
+    flex-shrink: 1;
+    gap: 6px;
+  }
+
+  .brand-title {
+    font-size: clamp(14px, 4.1vw, 17px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar-actions {
+    flex-shrink: 0;
+    gap: 4px;
+  }
+
+  .topbar-actions .ctrl-btn {
+    font-size: clamp(11.5px, 3.2vw, 13.5px);
+    padding: 5px 7px;
+  }
+
+  /* Quote Hero: wrap gracefully on narrow phones so NOTHING ever clips */
+  .quote-top-line {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .quote-title-row {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .quote-title-row h1 {
+    font-size: clamp(17px, 5vw, 21px);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .quote-actions-row {
+    flex-shrink: 0;
+  }
+
+  .quote-price-row {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+
+  .quote-big-price {
+    font-size: var(--fs-hero);
+  }
+
+  .quote-change-pill {
+    font-size: clamp(12px, 3.4vw, 14px);
+    padding: 3px 7px;
+  }
+
+  /* 2-col stats grid on phones so large prices & labels NEVER get squished or cut off */
+  .quote-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .stat-label { font-size: var(--fs-xs); }
+  .stat-val { font-size: var(--fs-sm); }
+
+  /* 5-Level Order Book: fluid typography + zero clipping even on 320px screens */
+  .ob-card-head {
+    padding: 10px 10px;
+    font-size: var(--fs-sm);
+  }
+
+  .ob-power-wrap {
+    padding: 8px 10px;
+  }
+
+  .ob-power-labels {
+    font-size: var(--fs-xs);
+  }
+
+  .ob-col-head {
+    padding: 7px 6px;
+    font-size: var(--fs-xs);
+  }
+
+  .ob-row {
+    font-size: clamp(12px, 3.4vw, 15px);
+    padding: 8px 6px;
+    gap: 4px;
+  }
+
+  .ob-big-tag {
+    font-size: 10px;
+    padding: 1px 4px;
+    margin-left: 3px;
+  }
+
+  /* Horizontal-swipe cards adapt proportionally to ANY phone width */
+  .perf-cards-grid,
+  .ob-metrics-grid,
+  .broker-inst-grid,
+  .kpi-grid {
+    scroll-snap-type: x proximity;
+  }
+
+  .perf-cards-grid > *,
+  .ob-metrics-grid > *,
+  .broker-inst-grid > *,
+  .kpi-grid > * {
+    flex: 0 0 min(47%, 172px);
+    min-width: 0;
+    scroll-snap-align: start;
+  }
+
+  .broker-split {
+    scroll-snap-type: x mandatory;
+  }
+
+  .broker-split > .broker-table-card {
+    flex: 0 0 calc(100% - 14px);
+    min-width: 0;
+    max-width: 100%;
+    scroll-snap-align: start;
+  }
+
+  .broker-row {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 9px 10px;
+  }
+
+  .levels-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .level-cell {
+    min-width: 0;
+    padding: 7px 6px;
+  }
+
+  .level-val {
+    font-size: clamp(12px, 3.5vw, 16px);
+  }
+
+  /* Compact table cells so horizontal scroll feels crisp */
+  .data-table th,
+  .data-table td {
+    padding: 10px 9px;
+  }
+
+  .form-row-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Ultra-narrow screens (<= 390px: iPhone SE / mini / compact Android) */
+@media (max-width: 390px) {
+  .search-btn-txt {
+    display: none;
+  }
+
+  .form-row-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .levels-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .topbar-main {
+    padding: 6px 8px;
+  }
+
+  .brand-icon {
+    width: 22px;
+    height: 22px;
+  }
+}

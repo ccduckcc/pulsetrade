@@ -127,14 +127,22 @@ export class PerformanceChart {
     if (this.el.parentElement) {
       this._ro.observe(this.el.parentElement);
     }
+    this._onWinResize = () => this.resize();
+    window.addEventListener('resize', this._onWinResize);
+    window.addEventListener('orientationchange', this._onWinResize);
   }
 
   resize() {
     const w = this.el.clientWidth;
     if (!w) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight || 700;
+    const h = vw <= 960
+      ? Math.max(175, Math.min(280, Math.round(vh * 0.31)))
+      : Math.max(300, Math.min(400, Math.round(vh * 0.42)));
     this.chart.applyOptions({
       width: w,
-      height: window.innerWidth < 768 ? 240 : 360,
+      height: h,
     });
   }
 

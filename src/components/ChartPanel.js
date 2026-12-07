@@ -252,15 +252,25 @@ export class ChartPanel {
     if (this.mainEl.parentElement) {
       this._ro.observe(this.mainEl.parentElement);
     }
+    this._onWinResize = () => this.resize();
+    window.addEventListener('resize', this._onWinResize);
+    window.addEventListener('orientationchange', this._onWinResize);
   }
 
   resize() {
     const w = this.mainEl.clientWidth;
     if (!w) return;
-    const isMobile = window.innerWidth < 768;
-    this.mainChart.applyOptions({ width: w, height: isMobile ? 260 : 360 });
-    this.rsiChart.applyOptions({ width: w, height: isMobile ? 84 : 110 });
-    this.macdChart.applyOptions({ width: w, height: isMobile ? 90 : 120 });
+    const vw = window.innerWidth;
+    const vh = window.innerHeight || 700;
+    const isMobile = vw <= 960;
+    const mainH = isMobile
+      ? Math.max(185, Math.min(310, Math.round(vh * 0.34)))
+      : Math.max(300, Math.min(420, Math.round(vh * 0.44)));
+    const rsiH = isMobile ? Math.max(72, Math.min(92, Math.round(vh * 0.11))) : 110;
+    const macdH = isMobile ? Math.max(78, Math.min(98, Math.round(vh * 0.12))) : 120;
+    this.mainChart.applyOptions({ width: w, height: mainH });
+    this.rsiChart.applyOptions({ width: w, height: rsiH });
+    this.macdChart.applyOptions({ width: w, height: macdH });
   }
 
   setColorMode(mode) {
