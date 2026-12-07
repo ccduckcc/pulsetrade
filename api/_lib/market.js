@@ -523,11 +523,35 @@ async function fetchSingleYahooQuote(symbol) {
 
       const meta = result.meta;
       const timestamps = result.timestamp || [];
-      const closes = result.indicators?.quote?.[0]?.close || [];
+      const quote0 = result.indicators?.quote?.[0] || {};
+      const closes = quote0.close || [];
+      const opens = quote0.open || [];
       const resolved = resolveYahooSessionAndBase(meta, timestamps, closes);
-      const { session, sessionLabel, price, regularPrice, prevClose, useExtended, latestBarTs } = resolved;
+      const { session, sessionLabel, price, regularPrice, prevClose, useExtended, latestBarTs, regularOpenedToday } = resolved;
 
       if (price === null) throw new Error('No price available');
+
+      // Yahoo v8 chart meta does not include regularMarketOpen; derive the true regular-session open
+      // from the first valid regular bar (timestamp >= cp.regular.start) so open != current price.
+      const regStart = meta.currentTradingPeriod?.regular?.start || 0;
+      let sessionOpen = parseNum(meta.regularMarketOpen);
+      if (sessionOpen === null) {
+        for (let i = 0; i < timestamps.length; i++) {
+          const ov = parseNum(opens[i]);
+          if (ov === null) continue;
+          if (!regularOpenedToday || !regStart || timestamps[i] >= regStart) {
+            sessionOpen = ov;
+            break;
+          }
+        }
+      }
+      if (sessionOpen === null) {
+        const firstValidOpen = opens.map(parseNum).find(v => v !== null);
+        sessionOpen = firstValidOpen ?? price;
+      }
+
+      const dayHigh = parseNum(meta.regularMarketDayHigh) ?? price;
+      const dayLow = parseNum(meta.regularMarketDayLow) ?? price;
 
       const change = prevClose !== null ? +(price - prevClose).toFixed(2) : 0;
       const changePct = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
@@ -548,9 +572,9 @@ async function fetchSingleYahooQuote(symbol) {
         prevClose: prevClose ?? price,
         change,
         changePct,
-        open: parseNum(meta.regularMarketOpen) ?? price,
-        high: parseNum(meta.regularMarketDayHigh) ?? price,
-        low: parseNum(meta.regularMarketDayLow) ?? price,
+        open: +Number(sessionOpen).toFixed(2),
+        high: +Number(dayHigh).toFixed(2),
+        low: +Number(dayLow).toFixed(2),
         volume: parseNum(meta.regularMarketVolume) ?? 0,
         bid: null,
         ask: null,

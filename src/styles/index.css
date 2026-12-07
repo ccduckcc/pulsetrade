@@ -4491,5 +4491,148 @@ html, body {
   }
 }
 
+/* =====================================================================
+   v6 Business Segment Revenue Mix (%) & Core Products (營運項目佔比與主力商品)
+   ===================================================================== */
+.fin-mix-summary {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.68);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--text-primary);
+}
+
+.fin-mix-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(11, 14, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.fin-mix-stack {
+  display: flex;
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 2px;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.fin-mix-seg {
+  height: 100%;
+  min-width: 3px;
+  transition: width 0.25s ease;
+}
+
+.fin-mix-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.fin-mix-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fin-mix-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fin-mix-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fin-mix-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.fin-mix-pct {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.fin-mix-bar-bg {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  overflow: hidden;
+}
+
+.fin-mix-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.fin-prod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fin-prod-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  min-width: 0;
+}
+
+.fin-prod-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34D399;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  margin-top: 1px;
+}
+
+.fin-prod-text {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  min-width: 0;
+  word-break: break-word;
+}
+
+
 
 

@@ -1742,10 +1742,12 @@ function renderFinancialsPanel() {
   const inc = data.twIncome;
   const val = data.valuation;
   const qtrs = data.quarters || [];
+  const mix = data.businessMix || null;
   const imp = data.marketImportance || {};
   const highlights = data.highlights || [];
   const news = data.reportNews || [];
 
+  const MIX_COLORS = ['#38BDF8', '#A855F7', '#10B981', '#F59E0B', '#F43F5E', '#6366F1', '#64748B'];
   const fmtPctSign = v => (v == null ? '--' : `${v > 0 ? '+' : ''}${v}%`);
   const toneCls = t => (t === 'bull' || t === 'bullish' ? 'up' : t === 'bear' || t === 'bearish' ? 'down' : 'flat');
 
@@ -1791,6 +1793,13 @@ function renderFinancialsPanel() {
                   <div class="ob-metric-val">PE ${val.pe ?? '--'}x</div>
                   <div class="ob-metric-sub">PB ${val.pb ?? '--'}x · 殖利率 ${val.dividendYield != null ? `${val.dividendYield}%` : '--'}</div>
                 </div>
+                ${val.marketCapLabel ? `
+                  <div class="ob-metric-card">
+                    <div class="ob-metric-label">公司總市值</div>
+                    <div class="ob-metric-val">${escHtml(val.marketCapLabel)}</div>
+                    <div class="ob-metric-sub">${escHtml(data.industry)}</div>
+                  </div>
+                ` : ''}
               ` : ''}
             </div>
           ` : ''}
@@ -1817,8 +1826,8 @@ function renderFinancialsPanel() {
                     <tbody>
                       ${[...qtrs].reverse().map(q => `
                         <tr>
-                          <td class="mono" style="font-weight:700">${escHtml(q.label)}</td>
-                          <td class="num-col mono">${escHtml(q.revenueLabel)}</td>
+                          <td class="mono" style="font-weight:700">${escHtml(q.label)}${q.isPreliminary ? ' <span class="text-muted fs-xs">待補</span>' : ''}</td>
+                          <td class="num-col mono">${q.isPreliminary ? '<span class="text-muted">待完整季報</span>' : escHtml(q.revenueLabel)}</td>
                           <td class="num-col mono">
                             <span class="text-${dirClass(q.revQoQPct)}">${fmtPctSign(q.revQoQPct)}</span>
                             <span class="text-muted"> / </span>
@@ -1838,7 +1847,69 @@ function renderFinancialsPanel() {
         </div>
       </div>
 
-      <!-- 大項 2: 財報分析重點整理 -->
+      ${mix ? `
+        <!-- 大項 2: 營運項目營收佔比與主力業務商品 -->
+        <div class="section-block cat-green">
+          <div class="section-block-head">
+            <span class="section-block-title">🏭 營運項目佔比與主力業務商品</span>
+            <span class="section-major-tag">${escHtml(mix.yearLabel || '營收結構')}</span>
+          </div>
+          <div class="section-block-body">
+            ${mix.summary ? `<div class="fin-mix-summary">${escHtml(mix.summary)}</div>` : ''}
+
+            ${mix.segments?.length ? `
+              <div>
+                <div class="sub-section-head">
+                  <span class="sub-item-tag">營收比重</span>
+                  <span>各營運項目 / 產品線佔比（來源：${escHtml(mix.source || '公開財報')}）</span>
+                </div>
+                <div class="fin-mix-card">
+                  <div class="fin-mix-stack" aria-label="營運項目營收佔比長條圖">
+                    ${mix.segments.map((s, idx) => `
+                      <div class="fin-mix-seg" style="width:${Math.max(1.5, s.pct)}%;background:${MIX_COLORS[idx % MIX_COLORS.length]}" title="${escHtml(s.name)} ${s.pct}%"></div>
+                    `).join('')}
+                  </div>
+                  <div class="fin-mix-list">
+                    ${mix.segments.map((s, idx) => {
+                      const col = MIX_COLORS[idx % MIX_COLORS.length];
+                      return `
+                        <div class="fin-mix-row">
+                          <div class="fin-mix-row-top">
+                            <span class="fin-mix-name"><span class="fin-mix-dot" style="background:${col}"></span>${escHtml(s.name)}</span>
+                            <span class="fin-mix-pct mono">${s.pct.toFixed(2)}%</span>
+                          </div>
+                          <div class="fin-mix-bar-bg">
+                            <div class="fin-mix-bar-fill" style="width:${Math.min(100, Math.max(2, s.pct))}%;background:${col}"></div>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              </div>
+            ` : ''}
+
+            ${mix.coreProducts?.length ? `
+              <div>
+                <div class="sub-section-head">
+                  <span class="sub-item-tag">主力業務商品</span>
+                  <span>核心產品線與主要獲利引擎</span>
+                </div>
+                <div class="fin-prod-list">
+                  ${mix.coreProducts.map((p, i) => `
+                    <div class="fin-prod-item">
+                      <span class="fin-prod-num mono">${i + 1}</span>
+                      <span class="fin-prod-text">${escHtml(p)}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- 大項 3: 財報分析重點整理 -->
       <div class="section-block cat-blue">
         <div class="section-block-head">
           <span class="section-block-title">📌 財報核心重點整理</span>
