@@ -426,6 +426,89 @@ async function fetchTaifexQuotes(symbols) {
   return results;
 }
 
+// Resolve accurate session, price, and reference previous close for Yahoo Finance chart data.
+// Fixes Yahoo v8 chart quirk: during US pre-market (before 09:30 ET regular open),
+// meta.chartPreviousClose still points to TWO trading days ago, whereas meta.regularMarketPrice
+// IS the true previous trading day's official close.
+function resolveYahooSessionAndBase(meta, timestamps, closes) {
+  const regularPrice = parseNum(meta?.regularMarketPrice);
+  const regularTime = parseNum(meta?.regularMarketTime) || 0;
+  const chartPrevClose = parseNum(meta?.chartPreviousClose) ?? parseNum(meta?.previousClose);
+  const cp = meta?.currentTradingPeriod || {};
+
+  let latestBarClose = null;
+  let latestBarTs = null;
+  for (let i = closes.length - 1; i >= 0; i--) {
+    if (closes[i] !== null && closes[i] !== undefined && Number.isFinite(Number(closes[i]))) {
+      latestBarClose = Number(closes[i]);
+      latestBarTs = timestamps[i] || null;
+      break;
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const inPreWindow = Boolean(cp.pre && nowSec >= cp.pre.start && nowSec < cp.pre.end);
+  const inRegWindow = Boolean(cp.regular && nowSec >= cp.regular.start && nowSec <= cp.regular.end);
+  const inPostWindow = Boolean(cp.post && nowSec >= cp.post.start && nowSec <= cp.post.end);
+
+  const regularOpenedToday = Boolean(cp.regular && regularTime >= cp.regular.start);
+  const hasTodayPreBar = Boolean(
+    cp.pre &&
+    latestBarClose !== null &&
+    latestBarTs !== null &&
+    latestBarTs >= cp.pre.start &&
+    (!cp.regular || latestBarTs < cp.regular.start)
+  );
+  const hasTodayPostBar = Boolean(
+    cp.post &&
+    latestBarClose !== null &&
+    latestBarTs !== null &&
+    latestBarTs >= cp.post.start
+  );
+
+  let session = 'CLOSED';
+  let sessionLabel = '收盤';
+  let price = regularPrice ?? latestBarClose ?? chartPrevClose;
+  let prevClose = chartPrevClose ?? regularPrice;
+  let useExtended = false;
+
+  if (inRegWindow && regularOpenedToday) {
+    session = 'REGULAR';
+    sessionLabel = '盤中';
+    price = regularPrice ?? latestBarClose ?? chartPrevClose;
+    prevClose = chartPrevClose ?? regularPrice;
+  } else if ((inPreWindow || (inRegWindow && !regularOpenedToday)) && hasTodayPreBar && !regularOpenedToday) {
+    session = 'PRE';
+    sessionLabel = '盤前';
+    useExtended = true;
+    price = +latestBarClose.toFixed(2);
+    prevClose = regularPrice ?? chartPrevClose;
+  } else if (inPostWindow && hasTodayPostBar) {
+    session = 'POST';
+    sessionLabel = '盤後';
+    useExtended = true;
+    price = +latestBarClose.toFixed(2);
+    prevClose = regularPrice ?? chartPrevClose;
+  } else {
+    session = 'CLOSED';
+    sessionLabel = '收盤';
+    price = regularPrice ?? latestBarClose ?? chartPrevClose;
+    prevClose = chartPrevClose ?? regularPrice;
+  }
+
+  return {
+    session,
+    sessionLabel,
+    price: price !== null ? +Number(price).toFixed(2) : null,
+    regularPrice: regularPrice !== null ? +Number(regularPrice).toFixed(2) : null,
+    prevClose: prevClose !== null ? +Number(prevClose).toFixed(2) : null,
+    useExtended,
+    latestBarTs,
+    hasTodayPreBar,
+    regularOpenedToday,
+  };
+}
+
 // 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint
 async function fetchSingleYahooQuote(symbol) {
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
@@ -439,40 +522,11 @@ async function fetchSingleYahooQuote(symbol) {
       if (!result?.meta) throw new Error('Empty Yahoo chart result');
 
       const meta = result.meta;
-      const regularPrice = parseNum(meta.regularMarketPrice);
-      const prevClose = parseNum(meta.chartPreviousClose) ?? parseNum(meta.previousClose) ?? regularPrice;
-
-      // Check if we have a newer pre/post-market trade in the latest 5m bar
       const timestamps = result.timestamp || [];
       const closes = result.indicators?.quote?.[0]?.close || [];
-      let latestBarClose = null;
-      let latestBarTs = null;
-      for (let i = closes.length - 1; i >= 0; i--) {
-        if (closes[i] !== null && closes[i] !== undefined) {
-          latestBarClose = Number(closes[i]);
-          latestBarTs = timestamps[i] || null;
-          break;
-        }
-      }
+      const resolved = resolveYahooSessionAndBase(meta, timestamps, closes);
+      const { session, sessionLabel, price, regularPrice, prevClose, useExtended, latestBarTs } = resolved;
 
-      // Determine US/Global session
-      const nowSec = Math.floor(Date.now() / 1000);
-      const cp = meta.currentTradingPeriod || {};
-      let session = 'CLOSED';
-      let sessionLabel = '收盤';
-      if (cp.regular && nowSec >= cp.regular.start && nowSec <= cp.regular.end) {
-        session = 'REGULAR';
-        sessionLabel = '盤中';
-      } else if (cp.pre && nowSec >= cp.pre.start && nowSec <= cp.pre.end) {
-        session = 'PRE';
-        sessionLabel = '盤前';
-      } else if (cp.post && nowSec >= cp.post.start && nowSec <= cp.post.end) {
-        session = 'POST';
-        sessionLabel = '盤後';
-      }
-
-      const useExtended = (session === 'PRE' || session === 'POST') && latestBarClose !== null;
-      const price = useExtended ? +latestBarClose.toFixed(2) : (regularPrice ?? latestBarClose ?? prevClose);
       if (price === null) throw new Error('No price available');
 
       const change = prevClose !== null ? +(price - prevClose).toFixed(2) : 0;
@@ -1234,7 +1288,13 @@ async function fetchYahooRawSeries(symbol, range, interval, includePrePost = fal
       }
       points.sort((a, b) => a.time - b.time);
 
-      const prevClose = parseNum(res.meta?.chartPreviousClose) ?? parseNum(res.meta?.previousClose) ?? points[0]?.price ?? null;
+      let prevClose = parseNum(res.meta?.chartPreviousClose) ?? parseNum(res.meta?.previousClose) ?? points[0]?.price ?? null;
+      if (range === '1d' && includePrePost && points.length) {
+        const resolved = resolveYahooSessionAndBase(res.meta, timestamps, closes);
+        if (resolved.hasTodayPreBar && !resolved.regularOpenedToday && resolved.regularPrice) {
+          prevClose = resolved.regularPrice;
+        }
+      }
       return { points, prevClose, meta: res.meta || {} };
     } catch (err) {
       lastErr = err;
