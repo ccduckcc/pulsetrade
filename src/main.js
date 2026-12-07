@@ -1496,9 +1496,15 @@ function bindGlobalEvents() {
 function switchDetailTab(tab, save = true) {
   state.detailTab = tab;
   if (save) persistWorkspace();
-  document.querySelectorAll('#detail-tabs .detail-tab').forEach(b =>
-    b.classList.toggle('active', b.dataset.dtab === tab)
-  );
+  let activeBtn = null;
+  document.querySelectorAll('#detail-tabs .detail-tab').forEach(b => {
+    const isActive = b.dataset.dtab === tab;
+    b.classList.toggle('active', isActive);
+    if (isActive) activeBtn = b;
+  });
+  if (activeBtn && save) {
+    activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
   document.getElementById('dtab-orderbook').style.display = tab === 'orderbook' ? '' : 'none';
   document.getElementById('dtab-brokers').style.display = tab === 'brokers' ? '' : 'none';
@@ -1906,13 +1912,24 @@ function renderOrderBookPanel() {
 
   el.innerHTML = `
     <div class="ob-wrap">
-      <!-- 大項 1: 成交量監控設定與即時指標 -->
+      <!-- 大項 1: 最佳五檔委買委賣（點進來單一畫面立刻看到） -->
+      <div class="section-block cat-blue">
+        <div class="section-block-head">
+          <span class="section-block-title">📋 最佳五檔深度明細</span>
+          <span class="session-tag ${rep.level === 'normal' ? 'live' : 'night'}">
+            ${rep.level === 'critical' ? '🚨 極端巨量' : rep.level === 'warning' ? '⚡ 量能異常' : rep.level === 'info' ? '留意大單' : '量能正常'}
+          </span>
+        </div>
+        <div class="section-block-body">
+          ${renderOrderBookCardHtml(q, book, false)}
+        </div>
+      </div>
+
+      <!-- 大項 2: 成交量監控設定與即時指標（手機支援左右滑動） -->
       <div class="section-block cat-amber">
         <div class="section-block-head">
           <span class="section-block-title">⚡ 成交量異常即時監控</span>
-          <span class="session-tag ${rep.level === 'normal' ? 'live' : 'night'}">
-            ${rep.level === 'critical' ? '🚨 極端巨量警戒' : rep.level === 'warning' ? '⚡ 偵測到量能異常' : rep.level === 'info' ? '留意大單掛單' : '量能正常'}
-          </span>
+          <span class="section-major-tag">左右滑動看指標</span>
         </div>
         <div class="section-block-body">
           <div class="ob-toolbar">
@@ -1920,8 +1937,8 @@ function renderOrderBookPanel() {
               <button type="button" class="ctrl-btn ${state.settings.volumeAlertEnabled ? 'primary' : ''}" id="btn-vol-alert-toggle">
                 ${state.settings.volumeAlertEnabled ? '🔔 推播警告：開啟' : '🔕 推播警告：關閉'}
               </button>
-              <label class="text-secondary" style="display:flex;align-items:center;gap:8px">
-                爆量門檻
+              <label class="text-secondary fs-sm" style="display:flex;align-items:center;gap:6px">
+                門檻
                 <select class="ctrl-select" id="select-vol-ratio" style="display:inline-block">
                   <option value="1.8" ${state.settings.volumeAlertRatio == 1.8 ? 'selected' : ''}>1.8x 均量</option>
                   <option value="2" ${state.settings.volumeAlertRatio == 2 ? 'selected' : ''}>2.0x 均量</option>
@@ -1934,14 +1951,14 @@ function renderOrderBookPanel() {
 
           <div class="ob-metrics-grid mono">
             <div class="ob-metric-card">
-              <div class="ob-metric-label">目前 K 棒量比 (vs 20均量)</div>
+              <div class="ob-metric-label">目前 K 棒量比</div>
               <div class="ob-metric-val ${ratioCls}">${rep.volRatio != null ? `${rep.volRatio}x` : '--'}</div>
-              <div class="ob-metric-sub">${rep.avgVol != null ? `均量 ${fmtVol(rep.avgVol)}` : '等待 K 線資料'}</div>
+              <div class="ob-metric-sub">${rep.avgVol != null ? `均量 ${fmtVol(rep.avgVol)}` : '等待 K 線'}</div>
             </div>
             <div class="ob-metric-card">
-              <div class="ob-metric-label">最新單筆 / 即時增量</div>
+              <div class="ob-metric-label">最新單筆 / 增量</div>
               <div class="ob-metric-val">${q?.singleVol != null ? `${q.singleVol.toLocaleString()} ${unit}` : (rep.deltaVol > 0 ? `+${rep.deltaVol.toLocaleString()} ${unit}` : '--')}</div>
-              <div class="ob-metric-sub">最近增量：+${(rep.deltaVol || 0).toLocaleString()}</div>
+              <div class="ob-metric-sub">增量 +${(rep.deltaVol || 0).toLocaleString()}</div>
             </div>
             <div class="ob-metric-card">
               <div class="ob-metric-label">今日累計成交量</div>
@@ -1949,24 +1966,13 @@ function renderOrderBookPanel() {
               <div class="ob-metric-sub">單位：${escHtml(unit)}</div>
             </div>
             <div class="ob-metric-card">
-              <div class="ob-metric-label">五檔委買 / 委賣比</div>
+              <div class="ob-metric-label">五檔委買 / 賣比</div>
               <div class="ob-metric-val ${book ? (book.bidAskRatio >= 1.2 ? 'text-up' : book.bidAskRatio <= 0.8 ? 'text-down' : '') : ''}">
                 ${book ? `${book.bidAskRatio}x` : '--'}
               </div>
-              <div class="ob-metric-sub">${book ? `買 ${book.bidPct}% / 賣 ${book.askPct}%` : '無五檔資料'}</div>
+              <div class="ob-metric-sub">${book ? `買 ${book.bidPct}% / 賣 ${book.askPct}%` : '無五檔'}</div>
             </div>
           </div>
-        </div>
-      </div>
-
-      <!-- 大項 2: 最佳五檔委買委賣 -->
-      <div class="section-block cat-blue">
-        <div class="section-block-head">
-          <span class="section-block-title">📋 最佳五檔深度明細</span>
-          <span class="section-major-tag">盤口結構</span>
-        </div>
-        <div class="section-block-body">
-          ${renderOrderBookCardHtml(q, book, false)}
         </div>
       </div>
 
@@ -2549,38 +2555,29 @@ function renderQuoteHero() {
 
   el.innerHTML = `
     <div class="quote-identity">
-      <div class="quote-title-row">
-        <h1>${escHtml(name)}</h1>
-        <span class="mono text-secondary fs-sm">${escHtml(state.activeSymbol)}</span>
-        ${q?.contractName ? `<span class="source-badge">${escHtml(q.contractName)}</span>` : ''}
-        ${q?.sessionLabel ? `<span class="session-tag ${sessClass}">${escHtml(q.sessionLabel)}</span>` : ''}
-        ${q?.updatedAtLabel ? `<span class="mono text-muted fs-xs">${escHtml(q.updatedAtLabel)}</span>` : ''}
+      <div class="quote-top-line">
+        <div class="quote-title-row">
+          <h1>${escHtml(name)}</h1>
+          <span class="mono text-secondary fs-xs">${escHtml(state.activeSymbol)}</span>
+          ${q?.sessionLabel ? `<span class="session-tag ${sessClass}">${escHtml(q.sessionLabel)}</span>` : ''}
+        </div>
+        <div class="quote-actions-row">
+          <button class="btn-watch-toggle ${watchMeta ? 'added' : ''}" id="btn-toggle-watch" title="加入/移出自選">
+            ${watchMeta ? '★' : '☆'}<span class="act-txt">${watchMeta ? ' 已自選' : ' 自選'}</span>
+          </button>
+          <button class="btn-ghost" id="btn-quick-alert" title="設定到價警示">🔔<span class="act-txt"> 警示</span></button>
+          <button class="btn-ghost" id="btn-quick-portfolio" title="記錄持股">💼<span class="act-txt"> 持股</span></button>
+        </div>
       </div>
       <div class="quote-price-row">
         <span class="quote-big-price mono text-${d}">${q ? fmtPrice(q.price) : '--'}</span>
         <span class="quote-change-pill mono ${d}">
           ${q ? `${fmtSigned(q.change)} (${fmtSigned(q.changePct, '%')})` : '--'}
         </span>
-      </div>
-      <div class="quote-actions-row">
-        <button class="btn-watch-toggle ${watchMeta ? 'added' : ''}" id="btn-toggle-watch">
-          ${watchMeta ? '✓ 已自選' : '+ 自選'}
+        <button type="button" class="btn-ghost mobile-stats-btn" id="btn-toggle-stats">
+          ${state.statsExpanded ? '收合 ▴' : '明細 ▾'}
         </button>
-        <button class="btn-ghost" id="btn-quick-alert">🔔 警示</button>
-        <button class="btn-ghost" id="btn-quick-portfolio">💼 持股</button>
       </div>
-    </div>
-
-    <!-- Compact 1-line summary bar on mobile with expandable details -->
-    <div class="quote-mini-bar mono">
-      <div class="quote-mini-metrics">
-        <span>高 <b class="text-up">${q ? fmtPrice(q.high) : '--'}</b></span>
-        <span>低 <b class="text-down">${q ? fmtPrice(q.low) : '--'}</b></span>
-        <span>量 <b>${q ? fmtVol(q.volume) : '--'}</b></span>
-      </div>
-      <button type="button" class="btn-ghost" id="btn-toggle-stats">
-        ${state.statsExpanded ? '收合 ▴' : '詳細 ▾'}
-      </button>
     </div>
 
     <div class="quote-stats mono ${state.statsExpanded ? '' : 'mobile-collapsed'}">

@@ -134,12 +134,12 @@ export class PerformanceChart {
     if (!w) return;
     this.chart.applyOptions({
       width: w,
-      height: window.innerWidth < 768 ? 300 : 380,
+      height: window.innerWidth < 768 ? 240 : 360,
     });
   }
 
   setFontScale(scale) {
-    const px = scale === 'xl' ? 16 : scale === 'lg' ? 14 : 12;
+    const px = scale === 'xl' ? 13 : scale === 'lg' ? 12 : 11;
     this.chart?.applyOptions({ layout: { fontSize: px } });
   }
 

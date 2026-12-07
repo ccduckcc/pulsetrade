@@ -258,9 +258,9 @@ export class ChartPanel {
     const w = this.mainEl.clientWidth;
     if (!w) return;
     const isMobile = window.innerWidth < 768;
-    this.mainChart.applyOptions({ width: w, height: isMobile ? 300 : 360 });
-    this.rsiChart.applyOptions({ width: w, height: isMobile ? 96 : 110 });
-    this.macdChart.applyOptions({ width: w, height: isMobile ? 104 : 120 });
+    this.mainChart.applyOptions({ width: w, height: isMobile ? 260 : 360 });
+    this.rsiChart.applyOptions({ width: w, height: isMobile ? 84 : 110 });
+    this.macdChart.applyOptions({ width: w, height: isMobile ? 90 : 120 });
   }
 
   setColorMode(mode) {
@@ -280,10 +280,10 @@ export class ChartPanel {
   }
 
   setFontScale(scale) {
-    const px = scale === 'xl' ? 16 : scale === 'lg' ? 14 : 12;
+    const px = scale === 'xl' ? 13 : scale === 'lg' ? 12 : 11;
     this.mainChart?.applyOptions({ layout: { fontSize: px } });
-    this.rsiChart?.applyOptions({ layout: { fontSize: Math.max(11, px - 1) } });
-    this.macdChart?.applyOptions({ layout: { fontSize: Math.max(11, px - 1) } });
+    this.rsiChart?.applyOptions({ layout: { fontSize: Math.max(10, px - 1) } });
+    this.macdChart?.applyOptions({ layout: { fontSize: Math.max(10, px - 1) } });
   }
 
   setOverlays(next) {
