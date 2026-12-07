@@ -33,10 +33,10 @@ jobs:
       - name: Build web assets
         run: npm run build
 
-      - name: Add Capacitor iOS platform (SPM)
+      - name: Add Capacitor iOS platform (CocoaPods)
         run: |
           rm -rf ios
-          npx cap add ios --packagemanager SPM
+          npx cap add ios
           npx cap sync ios
 
       - name: Apply PulseTrade iOS AppIcon, dark UI style & light status bar
@@ -55,7 +55,7 @@ jobs:
       - name: Build unsigned iOS app bundle (iphoneos)
         run: |
           xcodebuild \
-            -project ios/App/App.xcodeproj \
+            -workspace ios/App/App.xcworkspace \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
