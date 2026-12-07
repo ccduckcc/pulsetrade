@@ -1201,6 +1201,30 @@ function mountShell() {
           </form>
         </div>
       </div>
+
+      <!-- iOS Safari Install Guide Modal -->
+      <div class="modal-backdrop hidden" id="ios-install-backdrop" role="dialog" aria-modal="true" aria-label="安裝到 iPhone 主畫面">
+        <div class="search-modal" style="max-width:480px">
+          <div class="search-modal-head">
+            <span style="font-weight:800;flex:1">🍎 安裝成 iPhone / iPad App</span>
+            <button class="btn-ghost" id="btn-close-ios-install" type="button">關閉</button>
+          </div>
+          <div class="form-body" style="gap:16px">
+            <div class="section-block cat-blue">
+              <div class="section-block-body" style="gap:10px">
+                <div style="font-weight:800">步驟 1：點擊 Safari 下方的「分享」按鈕 ⬆️</div>
+                <div class="text-secondary fs-sm">（方形框裡面有一個向上箭頭的圖示）</div>
+              </div>
+            </div>
+            <div class="section-block cat-green">
+              <div class="section-block-body" style="gap:10px">
+                <div style="font-weight:800">步驟 2：往下滑點選「加入主畫面」➕</div>
+                <div class="text-secondary fs-sm">按下右上角「新增」，桌面立刻出現全螢幕 PulseTrade App，免電腦、永不過期、自動線上更新！</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
@@ -1383,20 +1407,44 @@ function bindGlobalEvents() {
     }
   });
 
-  // PWA Install
+  // PWA Install (Android Chrome prompt + iOS Safari Home-Screen guide)
+  const isIosBrowser =
+    /iPad|iPhone|iPod/.test(navigator.userAgent || '') &&
+    !window.MSStream &&
+    !window.navigator.standalone &&
+    !window.matchMedia?.('(display-mode: standalone)')?.matches &&
+    !isNativeApp();
+
+  const installBtn = document.getElementById('btn-install-pwa');
+  const iosBackdrop = document.getElementById('ios-install-backdrop');
+
+  if (isIosBrowser && installBtn) {
+    installBtn.textContent = '📲 安裝';
+    installBtn.style.display = 'inline-flex';
+  }
+
   window.addEventListener('beforeinstallprompt', e => {
     e.preventDefault();
     state.deferredInstallPrompt = e;
-    const btn = document.getElementById('btn-install-pwa');
-    if (btn) btn.style.display = 'inline-flex';
+    if (installBtn) installBtn.style.display = 'inline-flex';
   });
 
-  document.getElementById('btn-install-pwa').addEventListener('click', async () => {
-    if (!state.deferredInstallPrompt) return;
-    state.deferredInstallPrompt.prompt();
-    await state.deferredInstallPrompt.userChoice;
-    state.deferredInstallPrompt = null;
-    document.getElementById('btn-install-pwa').style.display = 'none';
+  installBtn?.addEventListener('click', async () => {
+    if (state.deferredInstallPrompt) {
+      state.deferredInstallPrompt.prompt();
+      await state.deferredInstallPrompt.userChoice;
+      state.deferredInstallPrompt = null;
+      installBtn.style.display = 'none';
+    } else if (isIosBrowser && iosBackdrop) {
+      iosBackdrop.classList.remove('hidden');
+    }
+  });
+
+  document.getElementById('btn-close-ios-install')?.addEventListener('click', () => {
+    iosBackdrop?.classList.add('hidden');
+  });
+  iosBackdrop?.addEventListener('click', e => {
+    if (e.target === iosBackdrop) iosBackdrop.classList.add('hidden');
   });
 
   // Global Search & Add Stock Modal

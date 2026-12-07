@@ -5,10 +5,17 @@
   "backgroundColor": "#0B0E14",
   "server": {
     "url": "https://pulsetrade-three.vercel.app",
-    "androidScheme": "https"
+    "androidScheme": "https",
+    "iosScheme": "https",
+    "allowNavigation": ["pulsetrade-three.vercel.app", "*.vercel.app"]
   },
   "android": {
     "backgroundColor": "#0B0E14",
     "allowMixedContent": true
+  },
+  "ios": {
+    "backgroundColor": "#0B0E14",
+    "contentInset": "automatic",
+    "allowsLinkPreview": false
   }
 }

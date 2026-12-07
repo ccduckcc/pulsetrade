@@ -1,0 +1,98 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'capacitor.config.json'
+      - 'package.json'
+      - 'public/icons/**'
+      - '.github/workflows/build-ios-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Add Capacitor iOS platform (SPM)
+        run: |
+          rm -rf ios
+          npx cap add ios --packagemanager SPM
+          npx cap sync ios
+
+      - name: Apply PulseTrade iOS AppIcon, dark UI style & light status bar
+        run: |
+          sips -z 1024 1024 public/icons/icon-512.png \
+            --out ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+
+          PLIST="ios/App/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PulseTrade" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :UIViewControllerBasedStatusBarAppearance false" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :UIStatusBarStyle UIStatusBarStyleLightContent" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :UIStatusBarStyle string UIStatusBarStyleLightContent" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Dark" "$PLIST" 2>/dev/null || \
+            /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Dark" "$PLIST"
+
+      - name: Build unsigned iOS app bundle (iphoneos)
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package PulseTrade-iOS.ipa
+        run: |
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          mkdir -p ios/ipa/Payload
+          cp -R "$APP_PATH" ios/ipa/Payload/
+          (cd ios/ipa && zip -qr ../../PulseTrade-iOS.ipa Payload)
+          ls -lh PulseTrade-iOS.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulseTrade-iOS-IPA
+          path: PulseTrade-iOS.ipa
+          retention-days: 30
+
+      - name: Publish IPA to GitHub Release (latest-ios)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-ios"
+          NOTES="自動編譯自 commit \`${GITHUB_SHA::7}\`（內建 OTA 線上自動更新）。\n\n### 安裝方式\n- **方式一（最推薦、免電腦、永不過期）**：在 iPhone Safari 開啟 https://pulsetrade-three.vercel.app → 點底部「分享 ⬆️」→「加入主畫面」，即為全螢幕 iOS App。\n- **方式二（原生 .ipa 側載）**：下載下方 \`PulseTrade-iOS.ipa\`（未簽章版），透過 AltStore / SideStore / Sideloadly / TrollStore 或 Apple 開發者憑證簽章安裝到 iPhone / iPad。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" PulseTrade-iOS.ipa --clobber
+            gh release edit "$TAG" --title "PulseTrade iOS IPA (最新版)" --notes "$(printf '%b' "$NOTES")"
+          else
+            gh release create "$TAG" PulseTrade-iOS.ipa \
+              --title "PulseTrade iOS IPA (最新版)" \
+              --notes "$(printf '%b' "$NOTES")"
+          fi
