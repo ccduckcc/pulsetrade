@@ -4246,4 +4246,250 @@ html, body {
   }
 }
 
+/* =====================================================================
+   v5 Mobile Zero-Edge-Clipping Overhaul (手機版全功能零裁切・絕不跑出螢幕邊緣)
+   ===================================================================== */
+@media (max-width: 960px) {
+  /* 1. Quote Hero: keep price + change + 明細▾ cleanly on ONE single line */
+  .quote-hero {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .quote-price-row {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .quote-big-price {
+    font-size: clamp(22px, 6.7vw, 31px);
+    white-space: nowrap;
+  }
+
+  .quote-change-pill {
+    font-size: clamp(11px, 3vw, 13px);
+    padding: 3px 6px;
+    white-space: nowrap;
+  }
+
+  .mobile-stats-btn {
+    padding: 4px 7px;
+    font-size: clamp(11px, 2.9vw, 12px);
+    flex-shrink: 0;
+  }
+
+  /* 2. Feature Nav Bar: ALL 9 features 100% visible in a crisp 2-row color-coded grid (ZERO clipping!) */
+  .detail-nav-groups {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 5px;
+    padding: 6px;
+    overflow: visible;
+  }
+
+  .detail-nav-group {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    padding: 4px;
+    gap: 0;
+    border-left: 1px solid var(--cat-border);
+    border-top: 2px solid var(--cat-color);
+    border-radius: 8px;
+  }
+
+  .detail-nav-group.cat-blue {
+    grid-column: 1 / -1;
+  }
+
+  .detail-group-head {
+    display: none;
+  }
+
+  .detail-group-pills,
+  .detail-group-pills.cols-4,
+  .detail-group-pills.cols-3,
+  .detail-group-pills.cols-2 {
+    display: grid;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .detail-group-pills.cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .detail-group-pills.cols-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .detail-group-pills.cols-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .detail-nav-groups .detail-tab {
+    width: 100%;
+    min-width: 0;
+    padding: 6px 2px;
+    font-size: clamp(11px, 3vw, 13px);
+    justify-content: center;
+    gap: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .detail-nav-groups .detail-tab .badge-count {
+    display: none;
+  }
+
+  /* 3. K-Line Toolbar & Legend: 4x2 Timeframes (含 週K / 月K) + 3x2 Indicators (含 五檔模式) — ZERO clipping! */
+  .chart-toolbar {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    padding: 7px 8px;
+    gap: 5px;
+    overflow: visible;
+  }
+
+  .toolbar-sub-group {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: visible;
+  }
+
+  .toolbar-sub-group .sub-item-tag {
+    display: none;
+  }
+
+  .tf-group {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .overlay-group {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .tf-btn,
+  .ind-btn {
+    width: 100%;
+    min-width: 0;
+    padding: 5px 2px;
+    font-size: clamp(11px, 3vw, 12.5px);
+    text-align: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chart-legend {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    white-space: normal;
+    padding: 6px 8px;
+    gap: 3px 8px;
+    font-size: clamp(11px, 2.9vw, 12.5px);
+  }
+
+  /* 4. Trend Analysis Multi-Timeframe Matrix: 4x2 full grid (1分..月 ALL visible, zero sliced cells!) */
+  .trend-tf-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    overflow: visible;
+    padding-bottom: 0;
+  }
+
+  .trend-tf-cell {
+    flex: none;
+    min-width: 0;
+    width: 100%;
+    padding: 6px 3px;
+    gap: 3px;
+  }
+
+  .trend-card-val {
+    font-size: clamp(11px, 3.1vw, 14.5px);
+  }
+
+  /* 5. Performance Stats Bar: wrap cleanly inside frame so 漲跌 / 最高 / 最低 never get clipped */
+  .perf-unified .perf-stats-bar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    white-space: normal;
+    gap: 3px 8px;
+    padding: 6px 8px;
+    font-size: clamp(11px, 2.9vw, 12.5px);
+  }
+
+  .perf-unified .perf-hover-readout,
+  .perf-unified .perf-extremes {
+    flex-wrap: wrap;
+    gap: 3px 8px;
+  }
+
+  /* 6. KPI, Order Book Metrics, Institutional & Broker Cards: clean 2x2 / 1-col grids (ZERO peeking clipped cards!) */
+  .kpi-grid,
+  .ob-metrics-grid,
+  .broker-inst-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
+
+  .kpi-grid > *,
+  .ob-metrics-grid > *,
+  .broker-inst-grid > * {
+    flex: none;
+    min-width: 0;
+    width: 100%;
+    padding: 9px 10px;
+  }
+
+  .broker-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
+
+  .broker-split > .broker-table-card {
+    flex: none;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  /* 7. Prevent section headers from pushing right-side badges off-screen */
+  .section-block-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .section-block-title {
+    min-width: 0;
+    font-size: clamp(14px, 4vw, 16px);
+  }
+}
+
+
 
