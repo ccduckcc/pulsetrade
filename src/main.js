@@ -1067,27 +1067,19 @@ function mountShell() {
               <!-- Sub-Tab 3: Broker-Branch Buy/Sell Flow (券商分點進出) -->
               <div id="dtab-brokers" class="tab-content-wrap" style="display:none"></div>
 
-              <!-- Sub-Tab 4: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
+              <!-- Sub-Tab 4: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) — Unified Single Screen -->
               <div id="dtab-perf" class="tab-content-wrap" style="display:none">
-                <div class="perf-wrap">
-                  <div class="section-block cat-blue">
-                    <div class="section-block-head">
-                      <span class="section-block-title">📊 多週期漲幅總覽</span>
-                      <span class="section-major-tag">點選切換線圖</span>
-                    </div>
-                    <div class="section-block-body">
-                      <div class="perf-cards-grid" id="perf-cards-grid"></div>
-                    </div>
+                <div class="section-block cat-blue perf-unified">
+                  <div class="section-block-head">
+                    <span class="section-block-title">📊 漲幅走勢時間線</span>
+                    <span class="section-major-tag">當日・5日・10日・30日</span>
                   </div>
-                  <div id="perf-note" class="chart-note" style="display:none;border-radius:var(--radius-sm)"></div>
-                  <div class="section-block cat-purple">
-                    <div class="section-block-head">
-                      <span class="section-block-title">📈 區間漲幅走勢線圖</span>
-                      <span class="section-major-tag">互動圖表</span>
-                    </div>
+                  <div class="perf-unified-body">
+                    <div class="perf-cards-grid" id="perf-cards-grid"></div>
+                    <div id="perf-note" class="chart-note" style="display:none"></div>
                     <div class="perf-chart-box">
                       <div class="perf-stats-bar mono">
-                        <div class="perf-hover-readout" id="perf-hover-readout">載入漲幅線圖中...</div>
+                        <div class="perf-hover-readout" id="perf-hover-readout">載入漲幅走勢中...</div>
                         <div class="perf-extremes" id="perf-extremes"></div>
                       </div>
                       <div id="chart-perf"></div>
@@ -2131,14 +2123,13 @@ function renderPerfPanel() {
     return `
       <button type="button" class="perf-card ${active}" data-perf-range="${r.id}">
         <div class="perf-card-top">
-          <span>${escHtml(r.label)}</span>
-          <span class="mono" style="font-size:12px">${active ? '檢視中' : '點擊查看'}</span>
+          <span>${escHtml(r.short)}</span>
         </div>
         <div class="perf-card-pct mono text-${d}">
           ${hasVal ? fmtSigned(p.changePct, '%') : (state.loadingPerf ? '...' : '--')}
         </div>
         <div class="perf-card-sub mono">
-          ${hasVal ? `${fmtPrice(p.basePrice)} → ${fmtPrice(p.lastPrice)}` : '基準 → 現價'}
+          ${hasVal ? `${fmtPrice(p.basePrice)}→${fmtPrice(p.lastPrice)}` : '--'}
         </div>
       </button>
     `;

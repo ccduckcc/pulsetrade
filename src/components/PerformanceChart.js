@@ -66,9 +66,13 @@ export class PerformanceChart {
         scaleMargins: { top: 0.12, bottom: 0.12 },
       },
       timeScale: {
-        borderColor: 'rgba(148, 163, 184, 0.16)',
+        borderColor: 'rgba(148, 163, 184, 0.14)',
         timeVisible: true,
         secondsVisible: false,
+        fixLeftEdge: true,
+        fixRightEdge: true,
+        lockVisibleTimeRangeOnResize: true,
+        rightOffset: 0,
         tickMarkFormatter: time => formatTaipeiTime(time, this.rangeKey),
       },
       localization: {
@@ -87,7 +91,7 @@ export class PerformanceChart {
       bottomLineColor: pal.downLine,
       bottomFillColor1: pal.downTop,
       bottomFillColor2: pal.downBottom,
-      lineWidth: 2.5,
+      lineWidth: 2,
       priceFormat: {
         type: 'custom',
         formatter: v => `${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%`,
@@ -96,7 +100,7 @@ export class PerformanceChart {
 
     this.series.createPriceLine({
       price: 0,
-      color: 'rgba(148, 163, 184, 0.5)',
+      color: 'rgba(148, 163, 184, 0.45)',
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
@@ -138,16 +142,17 @@ export class PerformanceChart {
     const vw = window.innerWidth;
     const vh = window.innerHeight || 700;
     const h = vw <= 960
-      ? Math.max(175, Math.min(280, Math.round(vh * 0.31)))
+      ? Math.max(190, Math.min(310, Math.round(vh * 0.36)))
       : Math.max(300, Math.min(400, Math.round(vh * 0.42)));
     this.chart.applyOptions({
       width: w,
       height: h,
     });
+    this.chart.timeScale().fitContent();
   }
 
   setFontScale(scale) {
-    const px = scale === 'xl' ? 13 : scale === 'lg' ? 12 : 11;
+    const px = scale === 'xl' ? 12 : scale === 'lg' ? 11 : 10;
     this.chart?.applyOptions({ layout: { fontSize: px } });
   }
 
@@ -175,6 +180,8 @@ export class PerformanceChart {
     });
 
     this.series.setData(points);
+    this.resize();
     this.chart.timeScale().fitContent();
+    requestAnimationFrame(() => this.chart.timeScale().fitContent());
   }
 }

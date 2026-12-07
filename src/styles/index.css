@@ -3567,3 +3567,261 @@ html, body {
     height: 22px;
   }
 }
+
+/* =====================================================================
+   v3 Refined Hairline Fintech UI (精細質感・去除粗框) + Single-Screen Intraday Timeline
+   ===================================================================== */
+:root {
+  --cat-blue-bg: rgba(56, 189, 248, 0.045);
+  --cat-blue-head: rgba(56, 189, 248, 0.095);
+  --cat-blue-border: rgba(56, 189, 248, 0.22);
+
+  --cat-amber-bg: rgba(245, 158, 11, 0.045);
+  --cat-amber-head: rgba(245, 158, 11, 0.095);
+  --cat-amber-border: rgba(245, 158, 11, 0.24);
+
+  --cat-purple-bg: rgba(168, 85, 247, 0.045);
+  --cat-purple-head: rgba(168, 85, 247, 0.095);
+  --cat-purple-border: rgba(168, 85, 247, 0.24);
+
+  --cat-green-bg: rgba(16, 185, 129, 0.045);
+  --cat-green-head: rgba(16, 185, 129, 0.095);
+  --cat-green-border: rgba(16, 185, 129, 0.22);
+
+  --cat-rose-bg: rgba(244, 63, 94, 0.045);
+  --cat-rose-head: rgba(244, 63, 94, 0.095);
+  --cat-rose-border: rgba(244, 63, 94, 0.24);
+}
+
+/* Delicate 1px hairline containers instead of chunky 1.5px-6px frames */
+.panel,
+.main-terminal-panel {
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  border-radius: 12px;
+}
+
+.quote-hero.cat-blue {
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.08) 0%, rgba(15, 20, 30, 0.96) 100%);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+}
+
+.section-block {
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-left: 2.5px solid var(--cat-color);
+  border-radius: 12px;
+  background: var(--cat-bg);
+}
+
+.section-block-head {
+  padding: 10px 14px;
+  background: var(--cat-head);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.section-block-title {
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.section-major-tag {
+  border: 1px solid var(--cat-border);
+  background: rgba(11, 14, 20, 0.52);
+  padding: 2px 8px;
+  font-weight: 600;
+}
+
+/* Sleek, thin-bordered color-coded navigation pills */
+.detail-nav-group {
+  border: 1px solid var(--cat-border);
+  border-top: 2px solid var(--cat-color);
+  border-radius: 10px;
+}
+
+@media (max-width: 1180px) {
+  .detail-nav-group {
+    border-top: 1px solid var(--cat-border);
+    border-left: 2.5px solid var(--cat-color);
+    border-radius: 9px;
+  }
+}
+
+.detail-nav-groups .detail-tab {
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(11, 14, 20, 0.72);
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.detail-nav-groups .detail-tab.active {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  font-weight: 700;
+}
+
+/* Refined Watchlist & Sub-Cards (hairline borders, zero heavy framing) */
+.watch-group-header {
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  border-left: 3px solid var(--cat-color);
+  padding: 8px 14px;
+  font-weight: 700;
+}
+
+.ob-card,
+.ob-metric-card,
+.perf-card,
+.perf-chart-box,
+.broker-table-card,
+.advisor-summary-box,
+.factor-card,
+.event-card,
+.news-item,
+.earnings-topic-card,
+.kpi-card,
+.stat-item,
+.level-cell,
+.ob-toolbar {
+  border: 1px solid rgba(148, 163, 184, 0.11);
+  border-radius: 10px;
+}
+
+.event-card {
+  border-left-width: 2.5px;
+}
+
+.toast {
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  border-left: 3px solid var(--amber);
+  border-radius: 12px;
+}
+
+.toast.info {
+  border-color: rgba(56, 189, 248, 0.32);
+  border-left-color: var(--accent);
+}
+
+.mobile-nav-btn {
+  border: 1px solid transparent;
+}
+
+/* Single-Screen Unified Intraday Return Timeline (當日 / 5日 / 10日 / 30日 一眼看完) */
+.perf-unified-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+.perf-unified .perf-chart-box {
+  border: 1px solid rgba(148, 163, 184, 0.1);
+  border-radius: 9px;
+}
+
+.perf-unified .perf-stats-bar {
+  padding: 7px 10px;
+  gap: 6px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.09);
+  font-size: var(--fs-xs);
+}
+
+.perf-unified .perf-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.perf-unified .perf-card {
+  padding: 8px 8px;
+  gap: 2px;
+  align-items: center;
+  text-align: center;
+  background: rgba(11, 14, 20, 0.72);
+  border-radius: 8px;
+}
+
+.perf-unified .perf-card.active {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.perf-unified .perf-card-top {
+  font-size: var(--fs-xs);
+  justify-content: center;
+  font-weight: 600;
+}
+
+.perf-unified .perf-card-pct {
+  font-size: clamp(14px, 4.1vw, 20px);
+  font-weight: 700;
+}
+
+.perf-unified .perf-card-sub {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+@media (max-width: 960px) {
+  /* Remove outer double-frame feel on phones for cleaner edge-to-edge precision */
+  .main-terminal-panel {
+    border-radius: 10px;
+    border-color: rgba(148, 163, 184, 0.09);
+  }
+
+  .tab-content-wrap {
+    padding: 6px;
+  }
+
+  .section-block-head {
+    padding: 8px 10px;
+  }
+
+  .section-block-body {
+    padding: 8px;
+    gap: 8px;
+  }
+
+  .perf-unified-body {
+    padding: 8px;
+    gap: 7px;
+  }
+
+  /* Keep ALL 4 period cards (當日/5日/10日/30日) cleanly in 1 single row above the chart! */
+  .perf-unified .perf-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
+
+  .perf-unified .perf-cards-grid > * {
+    flex: none;
+    min-width: 0;
+  }
+
+  .perf-unified .perf-card {
+    padding: 6px 4px;
+  }
+
+  .perf-unified .perf-card-sub {
+    display: none;
+  }
+
+  .perf-unified .perf-stats-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+    padding: 6px 8px;
+  }
+  .perf-unified .perf-stats-bar::-webkit-scrollbar { display: none; }
+
+  .perf-unified .perf-hover-readout,
+  .perf-unified .perf-extremes {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+}
+
