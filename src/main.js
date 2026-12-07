@@ -123,12 +123,40 @@ function persistWorkspace() {
   store.saveWorkspace(state);
 }
 
-// Always-fresh fetch helper (never serves browser/SW cached market data)
+const API_BASE_KEY = 'pulsetrade_api_base_v1';
+
+function isNativeApp() {
+  return typeof window !== 'undefined' && !!window.Capacitor?.isNativePlatform?.();
+}
+
+function getApiBase() {
+  try {
+    const saved = (localStorage.getItem(API_BASE_KEY) || '').trim();
+    if (saved) return saved.replace(/\/+$/, '');
+  } catch {
+    // ignore
+  }
+  const envBase = (import.meta.env?.VITE_API_BASE || '').trim();
+  return envBase ? envBase.replace(/\/+$/, '') : '';
+}
+
+function saveApiBase(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  try {
+    if (clean) localStorage.setItem(API_BASE_KEY, clean);
+    else localStorage.removeItem(API_BASE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+// Always-fresh fetch helper (supports both Web relative /api and Android APK remote Vercel API)
 async function fetchLiveJson(url) {
-  const sep = url.includes('?') ? '&' : '?';
-  const res = await fetch(`${url}${sep}_t=${Date.now()}`, {
+  const base = url.startsWith('/api/') ? getApiBase() : '';
+  const fullUrl = `${base}${url}`;
+  const sep = fullUrl.includes('?') ? '&' : '?';
+  const res = await fetch(`${fullUrl}${sep}_t=${Date.now()}`, {
     cache: 'no-store',
-    headers: { 'Cache-Control': 'no-cache' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.json();
@@ -819,6 +847,7 @@ function mountShell() {
               <span id="last-updated-text" class="mono">同步中</span>
             </button>
             <button class="ctrl-btn primary" id="btn-install-pwa" style="display:none">安裝 App</button>
+            ${isNativeApp() ? `<button class="ctrl-btn" id="btn-api-config" title="設定行情伺服器網址">⚙️ 伺服器</button>` : ''}
           </div>
         </div>
 
@@ -965,6 +994,23 @@ function mountShell() {
             <span class="mono">ESC 關閉</span>
           </div>
           <div class="search-modal-list" id="modal-search-list"></div>
+        </div>
+      </div>
+
+      <!-- Android Native App Server URL Modal -->
+      <div class="modal-backdrop hidden" id="api-modal-backdrop" role="dialog" aria-modal="true" aria-label="設定行情伺服器網址">
+        <div class="search-modal" style="max-width:460px">
+          <div class="search-modal-head">
+            <span style="font-weight:700;flex:1">⚙️ 設定 Vercel 行情伺服器網址</span>
+            <button class="btn-ghost" id="btn-close-api" type="button">關閉</button>
+          </div>
+          <form class="form-body" id="api-base-form">
+            <div class="form-row">
+              <label class="form-label" for="input-api-base">請貼上你的 Vercel 部署網址（只需要設定一次）</label>
+              <input class="form-input mono" id="input-api-base" type="url" placeholder="https://pulsetrade-xxx.vercel.app" value="${escHtml(getApiBase())}" required />
+            </div>
+            <button type="submit" class="btn-primary">儲存並立即連線</button>
+          </form>
         </div>
       </div>
     </div>
@@ -3184,19 +3230,64 @@ function updatePortfolioData() {
   }
 }
 
-// Register PWA Service Worker
-if ('serviceWorker' in navigator) {
+// Register PWA Service Worker (web only; Capacitor APK bundles assets locally)
+if ('serviceWorker' in navigator && !isNativeApp()) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
 }
 
+function bindNativeServerModal() {
+  const backdrop = document.getElementById('api-modal-backdrop');
+  const openBtn = document.getElementById('btn-api-config');
+  const closeBtn = document.getElementById('btn-close-api');
+  const form = document.getElementById('api-base-form');
+  const input = document.getElementById('input-api-base');
+
+  const open = () => {
+    if (input) input.value = getApiBase();
+    backdrop?.classList.remove('hidden');
+  };
+  const close = () => backdrop?.classList.add('hidden');
+
+  openBtn?.addEventListener('click', open);
+  closeBtn?.addEventListener('click', close);
+  backdrop?.addEventListener('click', e => {
+    if (e.target === backdrop) close();
+  });
+
+  form?.addEventListener('submit', e => {
+    e.preventDefault();
+    const val = (input?.value || '').trim();
+    if (!/^https?:\/\//i.test(val)) {
+      showToast('網址格式錯誤', '請輸入以 https:// 開頭的 Vercel 網址', 'alert');
+      return;
+    }
+    saveApiBase(val);
+    close();
+    showToast('已儲存伺服器', `連線至 ${getApiBase()}`, 'info');
+    fetchQuotes();
+    fetchHistory(state.activeSymbol, state.interval);
+    fetchPerformance(state.activeSymbol);
+    fetchBrokers(state.activeSymbol, state.brokerPeriod);
+    fetchNews(state.activeSymbol);
+    fetchEarnings(state.activeSymbol);
+  });
+
+  if (isNativeApp() && !getApiBase()) {
+    open();
+  }
+}
+
 // Bootstrap (restoring all saved workspace state!)
 mountShell();
-fetchQuotes();
-fetchHistory(state.activeSymbol, state.interval);
-fetchPerformance(state.activeSymbol);
-fetchBrokers(state.activeSymbol, state.brokerPeriod);
-fetchNews(state.activeSymbol);
-fetchEarnings(state.activeSymbol);
+bindNativeServerModal();
+if (!isNativeApp() || getApiBase()) {
+  fetchQuotes();
+  fetchHistory(state.activeSymbol, state.interval);
+  fetchPerformance(state.activeSymbol);
+  fetchBrokers(state.activeSymbol, state.brokerPeriod);
+  fetchNews(state.activeSymbol);
+  fetchEarnings(state.activeSymbol);
+}
 restartPolling();

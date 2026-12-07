@@ -1,0 +1,103 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+    inputs:
+      api_base:
+        description: 'Vercel 行情伺服器網址（選填，例如 https://pulsetrade-xxx.vercel.app）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        env:
+          VITE_API_BASE: ${{ inputs.api_base || vars.VERCEL_URL || '' }}
+        run: npm run build
+
+      - name: Add Capacitor Android platform
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Apply PulseTrade Android launcher icons & dark theme
+        run: |
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "android/app/src/main/res/$dir"
+            cp public/icons/icon-192.png "android/app/src/main/res/$dir/ic_launcher.png"
+            cp public/icons/icon-192.png "android/app/src/main/res/$dir/ic_launcher_round.png"
+            cp public/icons/icon-512.png "android/app/src/main/res/$dir/ic_launcher_foreground.png"
+          done
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          cat > android/app/src/main/res/values/colors.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="colorPrimary">#0B0E14</color>
+              <color name="colorPrimaryDark">#0B0E14</color>
+              <color name="colorAccent">#38BDF8</color>
+          </resources>
+          EOF
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare PulseTrade.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk PulseTrade.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PulseTrade-Android-APK
+          path: PulseTrade.apk
+          retention-days: 30
+
+      - name: Publish APK to GitHub Release (latest-apk)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" PulseTrade.apk --clobber
+            gh release edit "$TAG" --title "PulseTrade Android APK (最新版)" --notes "自動編譯自 commit \`${GITHUB_SHA::7}\`。下載 \`PulseTrade.apk\` 後直接在 Android 手機點擊安裝即可。"
+          else
+            gh release create "$TAG" PulseTrade.apk \
+              --title "PulseTrade Android APK (最新版)" \
+              --notes "自動編譯自 commit \`${GITHUB_SHA::7}\`。下載 \`PulseTrade.apk\` 後直接在 Android 手機點擊安裝即可。"
+          fi
