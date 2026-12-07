@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PulseTrade — 連線中</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: #0B0E14;
+      color: #F8FAFC;
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .box {
+      width: 100%;
+      max-width: 380px;
+      background: #111620;
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 16px;
+      padding: 28px 22px;
+      text-align: center;
+    }
+    .icon { font-size: 42px; margin-bottom: 12px; }
+    h1 { font-size: 20px; font-weight: 700; margin-bottom: 8px; }
+    p { font-size: 14px; color: #94A3B8; line-height: 1.6; margin-bottom: 18px; }
+    button {
+      width: 100%;
+      background: #38BDF8;
+      color: #07131D;
+      border: none;
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .hint { font-size: 12px; color: #64748B; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="icon">⚡</div>
+    <h1>正在連線至 PulseTrade</h1>
+    <p>若剛允許網路權限或訊號切換中，系統將在幾秒內自動載入最新即時行情。</p>
+    <button type="button" id="retry-btn">立即重新連線</button>
+    <div class="hint" id="status">2 秒後自動重試...</div>
+  </div>
+  <script>
+    var TARGET = 'https://pulsetrade-three.vercel.app/?_ios=' + Date.now();
+    function go() {
+      document.getElementById('status').textContent = '連線中...';
+      window.location.replace(TARGET);
+    }
+    document.getElementById('retry-btn').addEventListener('click', go);
+    setTimeout(go, 2200);
+  </script>
+</body>
+</html>

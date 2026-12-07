@@ -39,10 +39,68 @@ jobs:
           npx cap add ios
           npx cap sync ios
 
-      - name: Apply PulseTrade iOS AppIcon, dark UI style & light status bar
+      - name: Apply PulseTrade iOS AppIcon, dark splash, ATS & light status bar
         run: |
           sips -z 1024 1024 public/icons/icon-512.png \
             --out ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+
+          # Replace Capacitor default solid-white splash images with dark #0B0E14 splash
+          python3 - << 'PYEOF'
+          import zlib, struct
+          def make_solid_png(w, h, r, g, b):
+              raw = b"".join(b"\x00" + bytes([r, g, b]) * w for _ in range(h))
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+          dark = make_solid_png(64, 64, 11, 14, 20)
+          for p in [
+              "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732.png",
+              "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732-1.png",
+              "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732-2.png",
+          ]:
+              with open(p, "wb") as f:
+                  f.write(dark)
+          PYEOF
+
+          # Ensure LaunchScreen.storyboard uses dark #0B0E14 background instead of white
+          cat > ios/App/App/Base.lproj/LaunchScreen.storyboard << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="17132" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
+              <device id="retina4_7" orientation="portrait" appearance="dark"/>
+              <dependencies>
+                  <deployment identifier="iOS"/>
+                  <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="17105"/>
+                  <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+              </dependencies>
+              <scenes>
+                  <scene sceneID="EHf-IW-A2E">
+                      <objects>
+                          <viewController id="01J-lp-oVM" sceneMemberID="viewController">
+                              <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
+                                  <rect key="frame" x="0.0" y="0.0" width="375" height="667"/>
+                                  <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                                  <color key="backgroundColor" red="0.043" green="0.055" blue="0.078" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                              </view>
+                          </viewController>
+                          <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                      </objects>
+                  </scene>
+              </scenes>
+          </document>
+          EOF
+
+          # Set dark window background in AppDelegate.swift so initial launch never flashes white
+          python3 - << 'PYEOF'
+          p = "ios/App/App/AppDelegate.swift"
+          s = open(p).read()
+          s = s.replace(
+              "return true",
+              "self.window?.backgroundColor = UIColor(red: 11/255.0, green: 14/255.0, blue: 20/255.0, alpha: 1.0)\n        return true",
+              1
+          )
+          open(p, "w").write(s)
+          PYEOF
 
           PLIST="ios/App/App/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PulseTrade" "$PLIST"
@@ -51,6 +109,9 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :UIStatusBarStyle string UIStatusBarStyleLightContent" "$PLIST"
           /usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Dark" "$PLIST" 2>/dev/null || \
             /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Dark" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :NSAppTransportSecurity" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST"
 
       - name: Build unsigned iOS app bundle (iphoneos)
         run: |

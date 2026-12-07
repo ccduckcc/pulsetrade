@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pulsetrade-shell-v7';
+const CACHE_NAME = 'pulsetrade-shell-v8';
 
 self.addEventListener('install', event => {
   self.skipWaiting();
@@ -31,7 +31,23 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // App shell & assets: Network-First so new Vercel deployments appear immediately without double refresh
+  // HTML navigations: always bypass HTTP disk cache so iOS Safari never loads stale index.html with old asset hashes
+  if (req.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith(
+      fetch(req, { cache: 'no-store' })
+        .then(res => {
+          if (res && res.status === 200) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(req, clone));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Other same-origin assets: Network-First
   if (url.origin === self.location.origin) {
     event.respondWith(
       fetch(req)

@@ -17,9 +17,35 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    html, body { background: #0B0E14; color: #F8FAFC; margin: 0; min-height: 100vh; font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", sans-serif; }
+    .boot-splash { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
+    .boot-btn { margin-top: 8px; background: #38BDF8; color: #07131D; border: none; border-radius: 9px; padding: 10px 18px; font-size: 14px; font-weight: 700; cursor: pointer; }
+  </style>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app">
+    <div class="boot-splash">
+      <div style="font-size:28px">⚡</div>
+      <div style="font-size:18px;font-weight:700">PulseTrade</div>
+      <div id="boot-msg" style="font-size:13px;color:#94A3B8">載入即時行情中...</div>
+    </div>
+  </div>
+  <script>
+    window.__ptShowBootError = function (msg) {
+      var app = document.getElementById('app');
+      if (!app || app.querySelector('.shell')) return;
+      app.innerHTML =
+        '<div class="boot-splash">' +
+        '<div style="font-size:28px">⚠️</div>' +
+        '<div style="font-size:17px;font-weight:700">畫面載入異常</div>' +
+        '<div style="font-size:13px;color:#94A3B8;max-width:320px;word-break:break-word">' + String(msg || '請重新整理頁面') + '</div>' +
+        '<button class="boot-btn" onclick="location.reload()">重新載入</button>' +
+        '</div>';
+    };
+    window.addEventListener('error', function (e) { window.__ptShowBootError(e.message); });
+    window.addEventListener('unhandledrejection', function (e) { window.__ptShowBootError(e.reason && e.reason.message || e.reason); });
+  </script>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

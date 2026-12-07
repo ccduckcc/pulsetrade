@@ -6,7 +6,7 @@
   "server": {
     "url": "https://pulsetrade-three.vercel.app",
     "androidScheme": "https",
-    "iosScheme": "https",
+    "errorPath": "error.html",
     "allowNavigation": ["pulsetrade-three.vercel.app", "*.vercel.app"]
   },
   "android": {

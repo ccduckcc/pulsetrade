@@ -428,8 +428,10 @@ function detectMarketEvents() {
       }
     }
 
-    const bbUpper = ind?.bollinger?.upper?.at(-1)?.value;
-    const bbLower = ind?.bollinger?.lower?.at(-1)?.value;
+    const upperArr = ind?.bollinger?.upper;
+    const lowerArr = ind?.bollinger?.lower;
+    const bbUpper = upperArr && upperArr.length ? upperArr[upperArr.length - 1].value : undefined;
+    const bbLower = lowerArr && lowerArr.length ? lowerArr[lowerArr.length - 1].value : undefined;
     if (bbUpper && last.close > bbUpper) {
       events.push({
         impact: 'catalyst',
