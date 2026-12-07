@@ -1,0 +1,121 @@
+name: Build Desktop Apps (Windows & macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/build-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build Windows Portable & Setup EXE
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run dist:win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsetrade-windows
+          path: |
+            desktop/dist/PulseTrade-Windows-Portable.exe
+            desktop/dist/PulseTrade-Windows-Setup.exe
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build macOS DMG (Apple Silicon & Intel)
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run dist:mac
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsetrade-macos
+          path: |
+            desktop/dist/PulseTrade-macOS-arm64.dmg
+            desktop/dist/PulseTrade-macOS-x64.dmg
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify built files
+        run: ls -lh release-assets
+
+      - name: Publish to GitHub Release (latest-desktop)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-desktop"
+          cat > release_notes.md << EOF
+          自動編譯自 commit \`${GITHUB_SHA::7}\`（內建 OTA 線上自動更新，日後新增功能重開軟體即自動更新，免重新下載）。
+
+          ### 電腦版下載指南
+          - **Windows 免安裝可攜版（最推薦）**：下載 \`PulseTrade-Windows-Portable.exe\`，雙擊直接執行看盤！
+          - **Windows 安裝版**：下載 \`PulseTrade-Windows-Setup.exe\`，自動建立桌面捷徑與開始選單。
+          - **macOS Apple Silicon (M1/M2/M3/M4)**：下載 \`PulseTrade-macOS-arm64.dmg\`。
+          - **macOS Intel 舊款機型**：下載 \`PulseTrade-macOS-x64.dmg\`。
+
+          ### 電腦版專屬功能
+          - **視窗置頂看盤**（\`Ctrl+Shift+T\` / \`Cmd+Shift+T\`）：把看盤視窗釘選在所有視窗最上層。
+          - **多螢幕看盤**（\`Ctrl+N\` / \`Cmd+N\`）：可同時開多個 PulseTrade 視窗盯不同股票或期貨。
+          - **快速重載 / 強制更新**：\`F5\` 重新整理，\`Ctrl+Shift+R\` 強制同步最新線上版本。
+
+          > **首次開啟提示**：因個人開發版本未購買付費數位簽章，Windows 若跳出 SmartScreen 藍畫面請點「其他資訊 → 仍要執行」；macOS 若提示無法驗證開發者請對 App 按右鍵選「打開」。
+          EOF
+          sed -i 's/^          //' release_notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "PulseTrade 電腦版 (Windows / macOS 最新版)" --notes-file release_notes.md
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "PulseTrade 電腦版 (Windows / macOS 最新版)" \
+              --notes-file release_notes.md
+          fi
