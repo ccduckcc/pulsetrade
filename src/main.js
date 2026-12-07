@@ -5,6 +5,7 @@ import { store, inferMarketCategory } from './lib/storage.js';
 import { playAlertChime, requestNotificationPermission, sendBrowserNotification } from './lib/sound.js';
 import { ChartPanel } from './components/ChartPanel.js';
 import { PerformanceChart } from './components/PerformanceChart.js';
+import { analyzeVolumeAnomalies } from './lib/volumeMonitor.js';
 
 const PERF_RANGES = [
   { id: '1d',  label: '當日即時漲幅', short: '當日即時' },
@@ -63,11 +64,12 @@ const savedWorkspace = store.getWorkspace();
 
 const state = {
   view: savedWorkspace.view || 'terminal',
-  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'perf' | 'advisor' | 'earnings' | 'news'
+  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'orderbook' | 'perf' | 'advisor' | 'earnings' | 'news'
   mobileTab: savedWorkspace.mobileTab || 'chart',
   activeSymbol: savedWorkspace.activeSymbol || 'TXF:NIGHT',
   interval: savedWorkspace.interval || '1m',
   perfRange: savedWorkspace.perfRange || '1d',
+  showInlineOrderBook: !!savedWorkspace.showInlineOrderBook,
   symbolIntervals: savedWorkspace.symbolIntervals || {},
   marketFilter: savedWorkspace.marketFilter || 'ALL',
   modalCategory: savedWorkspace.modalCategory || 'ALL',
@@ -75,9 +77,15 @@ const state = {
   watchlist: store.getWatchlist(),
   alerts: store.getAlerts(),
   alertLogs: store.getAlertLogs(),
+  volumeLogs: store.getVolumeLogs(),
   portfolio: store.getPortfolio(),
   settings: store.getSettings(),
   quotes: {},
+  prevVolumes: {},
+  lastVolDelta: {},
+  hotVolumeSymbols: {},
+  volAlertCooldown: {},
+  activeVolumeReport: null,
   history: null,
   indicators: null,
   signal: null,
@@ -390,9 +398,19 @@ async function fetchQuotes() {
   try {
     const data = await fetchLiveJson(`/api/quote?symbols=${encodeURIComponent(symbols.join(','))}`);
     if (data?.quotes) {
+      for (const [sym, q] of Object.entries(data.quotes)) {
+        const prevVol = state.prevVolumes[sym];
+        if (prevVol != null && q.volume != null && q.volume >= prevVol) {
+          state.lastVolDelta[sym] = q.volume - prevVol;
+        }
+        if (q.volume != null) {
+          state.prevVolumes[sym] = q.volume;
+        }
+      }
       state.quotes = { ...state.quotes, ...data.quotes };
       state.lastUpdated = new Date();
       evaluatePriceAlerts();
+      evaluateVolumeAnomalies(true);
     }
   } catch (err) {
     console.warn('fetchQuotes error:', err);
@@ -402,9 +420,13 @@ async function fetchQuotes() {
     renderTickerStrip();
     renderWatchlist();
     renderQuoteHero();
+    renderVolumeAlertBanner();
     renderEventBanner();
+    renderInlineOrderBook();
+    renderDetailTabBadges();
     // Non-destructive updates: NEVER re-create form inputs while user is typing!
     syncLiveQuoteIntoPerf();
+    if (state.view === 'terminal' && state.detailTab === 'orderbook') renderOrderBookPanel();
     if (state.view === 'alerts' && alertsViewMounted) updateAlertsData();
     if (state.view === 'portfolio' && portfolioViewMounted) updatePortfolioData();
     if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel();
@@ -437,13 +459,17 @@ async function fetchHistory(symbol = state.activeSymbol, interval = state.interv
       chartPanel.setData(bars, state.indicators, interval);
     }
 
+    evaluateVolumeAnomalies(false);
     renderChartLegend(null);
     renderChartNote(
       data.referenceNote || (bars.length ? '' : `暫無 ${symbol} (${interval}) K 線資料，請切換週期或稍後重試。`)
     );
     renderDetailTabBadges();
     renderAdvisorPanel();
+    renderVolumeAlertBanner();
     renderEventBanner();
+    renderInlineOrderBook();
+    if (state.detailTab === 'orderbook') renderOrderBookPanel();
     if (state.detailTab === 'news') renderNewsPanel();
   } catch (err) {
     console.warn('fetchHistory error:', err);
@@ -625,6 +651,85 @@ function evaluatePriceAlerts() {
   }
 }
 
+function evaluateVolumeAnomalies(scanWatchlist = false) {
+  const threshold = Number(state.settings.volumeAlertRatio) || 2.0;
+  const now = Date.now();
+  const COOLDOWN_MS = 90 * 1000;
+
+  const triggerAnomalyAlert = (sym, q, anomaly) => {
+    state.hotVolumeSymbols[sym] = now;
+    const cdKey = `${sym}:${anomaly.type}`;
+    const lastFired = state.volAlertCooldown[cdKey] || 0;
+    if (now - lastFired < COOLDOWN_MS) return;
+
+    state.volAlertCooldown[cdKey] = now;
+    state.volumeLogs.unshift({
+      id: `${now}-${Math.random().toString(36).slice(2, 6)}`,
+      symbol: sym,
+      name: q?.name || sym,
+      tag: anomaly.tag,
+      title: anomaly.title,
+      tone: anomaly.tone,
+      severity: anomaly.severity,
+      price: q?.price ?? null,
+      changePct: q?.changePct ?? null,
+      time: new Date().toLocaleTimeString('zh-TW', { hour12: false }),
+    });
+    state.volumeLogs = state.volumeLogs.slice(0, 60);
+    store.saveVolumeLogs(state.volumeLogs);
+
+    if (state.settings.volumeAlertEnabled) {
+      const title = `成交量異常警告：${q?.name || sym} (${sym})`;
+      const body = `${anomaly.tag} — ${anomaly.title}`;
+      showToast(title, body, 'alert');
+      if (state.settings.soundEnabled) playAlertChime();
+      sendBrowserNotification(title, body);
+    }
+  };
+
+  // 1. Deep analysis on active symbol (K-bar volume ratio + tick delta + 5-level book)
+  const activeQuote = state.quotes[state.activeSymbol];
+  const activeBars = state.history?.symbol === state.activeSymbol ? (state.history?.bars || []) : [];
+  const activeReport = analyzeVolumeAnomalies({
+    quote: activeQuote,
+    bars: activeBars,
+    threshold,
+    deltaVol: state.lastVolDelta[state.activeSymbol] || 0,
+  });
+  state.activeVolumeReport = activeReport;
+
+  for (const a of activeReport.anomalies) {
+    if (a.severity === 'critical' || a.severity === 'warning') {
+      triggerAnomalyAlert(state.activeSymbol, activeQuote, a);
+    }
+  }
+
+  // 2. Scan all watchlist symbols for live tick bursts / poll surges / extreme 5-level imbalance
+  if (scanWatchlist) {
+    for (const item of state.watchlist) {
+      if (item.symbol === state.activeSymbol) continue;
+      const q = state.quotes[item.symbol];
+      if (!q) continue;
+      const rep = analyzeVolumeAnomalies({
+        quote: q,
+        bars: [],
+        threshold,
+        deltaVol: state.lastVolDelta[item.symbol] || 0,
+      });
+      for (const a of rep.anomalies) {
+        if (a.severity === 'critical' || a.severity === 'warning') {
+          triggerAnomalyAlert(item.symbol, q, a);
+        }
+      }
+    }
+  }
+
+  // Expire hot badges older than 5 minutes
+  for (const [sym, ts] of Object.entries(state.hotVolumeSymbols)) {
+    if (now - ts > 5 * 60 * 1000) delete state.hotVolumeSymbols[sym];
+  }
+}
+
 function restartPolling() {
   if (refreshTimer) clearInterval(refreshTimer);
   const sec = Number(state.settings.refreshSec);
@@ -705,11 +810,13 @@ function mountShell() {
           <div class="main-col" id="main-col">
             <div class="panel">
               <div class="quote-hero" id="quote-hero"></div>
+              <div id="vol-alert-banner-slot"></div>
               <div id="event-banner-slot"></div>
 
               <!-- Categorized Workspace Sub-Tabs -->
               <div class="detail-tabs" id="detail-tabs">
                 <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線圖表</button>
+                <button class="detail-tab ${state.detailTab === 'orderbook' ? 'active' : ''}" data-dtab="orderbook">📋 五檔與量能 <span class="badge-count" id="badge-orderbook">正常</span></button>
                 <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅走勢</button>
                 <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 買賣建議 <span class="badge-count" id="badge-advisor">--</span></button>
                 <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說會重點 <span class="badge-count" id="badge-earnings">0</span></button>
@@ -728,6 +835,7 @@ function mountShell() {
                     <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
                     <button class="ind-btn ${state.overlays.rsi ? 'active' : ''}" data-ind="rsi">RSI</button>
                     <button class="ind-btn ${state.overlays.macd ? 'active' : ''}" data-ind="macd">MACD</button>
+                    <button class="ind-btn ${state.showInlineOrderBook ? 'active' : ''}" id="btn-inline-ob" type="button">五檔模式</button>
                   </div>
                 </div>
 
@@ -745,9 +853,15 @@ function mountShell() {
                     <div id="chart-macd"></div>
                   </div>
                 </div>
+
+                <!-- Optional Inline 5-Level Order Book under K-Line -->
+                <div class="inline-ob-panel ${state.showInlineOrderBook ? '' : 'hidden'}" id="inline-ob-panel"></div>
               </div>
 
-              <!-- Sub-Tab 2: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
+              <!-- Sub-Tab 2: 5-Level Order Book & Volume Anomaly Monitor -->
+              <div id="dtab-orderbook" style="display:none"></div>
+
+              <!-- Sub-Tab 3: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
               <div id="dtab-perf" style="display:none">
                 <div class="perf-wrap">
                   <div class="perf-cards-grid" id="perf-cards-grid"></div>
@@ -943,6 +1057,15 @@ function bindGlobalEvents() {
     chartPanel?.resize();
   });
 
+  // Inline 5-Level Order Book Mode Toggle on K-Line Tab (persisted!)
+  document.getElementById('btn-inline-ob')?.addEventListener('click', () => {
+    state.showInlineOrderBook = !state.showInlineOrderBook;
+    persistWorkspace();
+    document.getElementById('btn-inline-ob')?.classList.toggle('active', state.showInlineOrderBook);
+    document.getElementById('inline-ob-panel')?.classList.toggle('hidden', !state.showInlineOrderBook);
+    renderInlineOrderBook();
+  });
+
   // Sidebar quick search
   const searchInput = document.getElementById('symbol-search');
   const dropdown = document.getElementById('search-dropdown');
@@ -1043,13 +1166,17 @@ function switchDetailTab(tab, save = true) {
     b.classList.toggle('active', b.dataset.dtab === tab)
   );
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
+  document.getElementById('dtab-orderbook').style.display = tab === 'orderbook' ? '' : 'none';
   document.getElementById('dtab-perf').style.display = tab === 'perf' ? '' : 'none';
   document.getElementById('dtab-advisor').style.display = tab === 'advisor' ? '' : 'none';
   document.getElementById('dtab-earnings').style.display = tab === 'earnings' ? '' : 'none';
   document.getElementById('dtab-news').style.display = tab === 'news' ? '' : 'none';
 
   if (tab === 'chart') {
+    renderInlineOrderBook();
     setTimeout(() => chartPanel?.resize(), 20);
+  } else if (tab === 'orderbook') {
+    renderOrderBookPanel();
   } else if (tab === 'perf') {
     renderPerfPanel();
     setTimeout(() => perfChart?.resize(), 20);
@@ -1060,6 +1187,303 @@ function switchDetailTab(tab, save = true) {
   } else if (tab === 'news') {
     renderNewsPanel();
   }
+}
+
+function renderOrderBookCardHtml(quote, book, compact = false) {
+  if (!book) {
+    const isUs = quote?.market === 'US';
+    return `
+      <div class="ob-card">
+        <div class="ob-card-head">
+          <span style="font-weight:700">📋 最佳五檔委買 / 委賣報價</span>
+          <span class="source-badge">${escHtml(quote?.source || '--')}</span>
+        </div>
+        <div class="empty-state">
+          ${isUs
+            ? '美股公開端點不提供 Level 2 五檔深度，下方仍持續提供即時成交量與爆量異常監控。'
+            : '目前為休市或暫無五檔掛單資料（台股盤中 09:00–13:30 與期交所日/夜盤開盤時將自動顯示即時五檔深度）。'}
+        </div>
+      </div>
+    `;
+  }
+
+  const maxRows = Math.max(book.bids.length, book.asks.length, 5);
+  const bidRowsHtml = Array.from({ length: maxRows }, (_, i) => {
+    const b = book.bids[i];
+    if (!b) return `<div class="ob-row ob-row-bid mono"><span class="text-muted">--</span><span class="text-muted">--</span></div>`;
+    return `
+      <div class="ob-row ob-row-bid mono">
+        <div class="ob-row-bar" style="width:${b.barPct}%"></div>
+        <span>${b.volume.toLocaleString()}${b.isBig ? `<span class="ob-big-tag">大單</span>` : ''}</span>
+        <span class="text-up" style="font-weight:700">${fmtPrice(b.price)}</span>
+      </div>
+    `;
+  }).join('');
+
+  const askRowsHtml = Array.from({ length: maxRows }, (_, i) => {
+    const a = book.asks[i];
+    if (!a) return `<div class="ob-row ob-row-ask mono"><span class="text-muted">--</span><span class="text-muted">--</span></div>`;
+    return `
+      <div class="ob-row ob-row-ask mono">
+        <div class="ob-row-bar" style="width:${a.barPct}%"></div>
+        <span class="text-down" style="font-weight:700">${fmtPrice(a.price)}</span>
+        <span>${a.isBig ? `<span class="ob-big-tag">大單</span>` : ''}${a.volume.toLocaleString()}</span>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="ob-card">
+      <div class="ob-card-head">
+        <span style="font-weight:700">📋 即時最佳五檔報價（單位：${escHtml(book.unit)}）</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px">
+          <span class="text-${book.tapeTone}" style="font-weight:700">${escHtml(book.tapeSide)}</span>
+          ${book.spread != null ? `<span class="mono text-muted">價差 ${fmtPrice(book.spread)}</span>` : ''}
+          ${book.singleVol != null ? `<span class="mono">單筆 <b>${book.singleVol.toLocaleString()}</b> ${escHtml(book.unit)}</span>` : ''}
+          ${compact ? `<button type="button" class="btn-ghost" id="btn-open-full-ob">完整量能監控 →</button>` : ''}
+        </div>
+      </div>
+
+      <div class="ob-power-wrap">
+        <div class="ob-power-labels mono">
+          <span class="text-up">委買合計 ${book.totalBid.toLocaleString()} ${escHtml(book.unit)} (${book.bidPct}%)</span>
+          <span class="text-down">(${book.askPct}%) ${book.totalAsk.toLocaleString()} ${escHtml(book.unit)} 委賣合計</span>
+        </div>
+        <div class="ob-power-bar">
+          <div class="ob-power-bid" style="width:${book.bidPct}%"></div>
+          <div class="ob-power-ask" style="width:${book.askPct}%"></div>
+        </div>
+      </div>
+
+      <div class="ob-grid">
+        <div class="ob-col ob-col-bid">
+          <div class="ob-col-head"><span>買量 (${escHtml(book.unit)})</span><span>買價</span></div>
+          ${bidRowsHtml}
+        </div>
+        <div class="ob-col">
+          <div class="ob-col-head"><span>賣價</span><span>賣量 (${escHtml(book.unit)})</span></div>
+          ${askRowsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderInlineOrderBook() {
+  const el = document.getElementById('inline-ob-panel');
+  if (!el) return;
+  if (!state.showInlineOrderBook) {
+    el.classList.add('hidden');
+    return;
+  }
+  el.classList.remove('hidden');
+  const q = state.quotes[state.activeSymbol];
+  const rep = state.activeVolumeReport;
+  el.innerHTML = renderOrderBookCardHtml(q, rep?.book || null, true);
+
+  document.getElementById('btn-open-full-ob')?.addEventListener('click', () => {
+    switchDetailTab('orderbook');
+  });
+}
+
+function renderVolumeAlertBanner() {
+  const slot = document.getElementById('vol-alert-banner-slot');
+  if (!slot) return;
+  const rep = state.activeVolumeReport;
+  const alerts = (rep?.anomalies || []).filter(a => a.severity === 'critical' || a.severity === 'warning');
+  if (!alerts.length) {
+    slot.innerHTML = '';
+    return;
+  }
+  const top = alerts[0];
+  slot.innerHTML = `
+    <div class="vol-alert-banner ${top.severity === 'critical' ? '' : 'warning'}">
+      <div class="vol-alert-banner-left">
+        <span class="impact-chip ${top.tone}">${escHtml(top.tag)}</span>
+        <span style="font-weight:700">${escHtml(top.title)}</span>
+      </div>
+      <button type="button" class="btn-ghost" id="btn-jump-orderbook">
+        查看五檔與量能異常 (${alerts.length}) →
+      </button>
+    </div>
+  `;
+  document.getElementById('btn-jump-orderbook')?.addEventListener('click', () => {
+    switchDetailTab('orderbook');
+  });
+}
+
+function renderOrderBookPanel() {
+  const el = document.getElementById('dtab-orderbook');
+  if (!el) return;
+
+  const q = state.quotes[state.activeSymbol];
+  const rep = state.activeVolumeReport || analyzeVolumeAnomalies({
+    quote: q,
+    bars: state.history?.symbol === state.activeSymbol ? (state.history?.bars || []) : [],
+    threshold: Number(state.settings.volumeAlertRatio) || 2.0,
+    deltaVol: state.lastVolDelta[state.activeSymbol] || 0,
+  });
+  const book = rep.book;
+  const unit = book?.unit || (q?.market === 'FUTURES' ? '口' : (q?.market === 'US' ? '股' : '張'));
+  const ratioCls = rep.volRatio != null && rep.volRatio >= (state.settings.volumeAlertRatio || 2)
+    ? 'text-up'
+    : 'text-primary';
+
+  el.innerHTML = `
+    <div class="ob-wrap">
+      <!-- Volume Anomaly Alert Controls -->
+      <div class="ob-toolbar">
+        <div class="ob-toolbar-group">
+          <span style="font-weight:700;font-size:15px">⚡ 成交量異常即時監控</span>
+          <span class="session-tag ${rep.level === 'normal' ? 'live' : 'night'}">
+            ${rep.level === 'critical' ? '🚨 極端巨量警戒' : rep.level === 'warning' ? '⚡ 偵測到量能異常' : rep.level === 'info' ? '留意大單掛單' : '量能正常'}
+          </span>
+        </div>
+        <div class="ob-toolbar-group">
+          <button type="button" class="ctrl-btn ${state.settings.volumeAlertEnabled ? 'primary' : ''}" id="btn-vol-alert-toggle">
+            ${state.settings.volumeAlertEnabled ? '🔔 爆量警告：開啟' : '🔕 爆量警告：關閉'}
+          </button>
+          <label style="font-size:13px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">
+            爆量門檻
+            <select class="ctrl-select" id="select-vol-ratio" style="display:inline-block">
+              <option value="1.8" ${state.settings.volumeAlertRatio == 1.8 ? 'selected' : ''}>1.8x 均量</option>
+              <option value="2" ${state.settings.volumeAlertRatio == 2 ? 'selected' : ''}>2.0x 均量</option>
+              <option value="3" ${state.settings.volumeAlertRatio == 3 ? 'selected' : ''}>3.0x 均量</option>
+              <option value="5" ${state.settings.volumeAlertRatio == 5 ? 'selected' : ''}>5.0x 均量</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <!-- Volume KPI Cards -->
+      <div class="ob-metrics-grid mono">
+        <div class="ob-metric-card">
+          <div class="ob-metric-label">目前 K 棒量比 (vs 20均量)</div>
+          <div class="ob-metric-val ${ratioCls}">${rep.volRatio != null ? `${rep.volRatio}x` : '--'}</div>
+          <div class="ob-metric-sub">${rep.avgVol != null ? `均量 ${fmtVol(rep.avgVol)}` : '需等待 K 線資料'}</div>
+        </div>
+        <div class="ob-metric-card">
+          <div class="ob-metric-label">最新單筆 / 即時增量</div>
+          <div class="ob-metric-val">${q?.singleVol != null ? `${q.singleVol.toLocaleString()} ${unit}` : (rep.deltaVol > 0 ? `+${rep.deltaVol.toLocaleString()} ${unit}` : '--')}</div>
+          <div class="ob-metric-sub">最近一筆更新增量：+${(rep.deltaVol || 0).toLocaleString()}</div>
+        </div>
+        <div class="ob-metric-card">
+          <div class="ob-metric-label">今日累計成交量</div>
+          <div class="ob-metric-val">${q ? fmtVol(q.volume) : '--'}</div>
+          <div class="ob-metric-sub">單位：${escHtml(unit)}</div>
+        </div>
+        <div class="ob-metric-card">
+          <div class="ob-metric-label">五檔委買 / 委賣比</div>
+          <div class="ob-metric-val ${book ? (book.bidAskRatio >= 1.2 ? 'text-up' : book.bidAskRatio <= 0.8 ? 'text-down' : '') : ''}">
+            ${book ? `${book.bidAskRatio}x` : '--'}
+          </div>
+          <div class="ob-metric-sub">${book ? `買 ${book.bidPct}% / 賣 ${book.askPct}%` : '無五檔資料'}</div>
+        </div>
+      </div>
+
+      <!-- 5-Level Order Book -->
+      ${renderOrderBookCardHtml(q, book, false)}
+
+      <!-- Current Symbol Volume & Book Anomalies -->
+      <div>
+        <div class="section-subtitle">
+          🚨 本標的即時成交量與盤口異常分析
+          <span class="badge-count">${rep.anomalies.length}</span>
+        </div>
+        ${rep.anomalies.length ? `
+          <div class="event-cards-grid">
+            ${rep.anomalies.map(a => `
+              <div class="event-card ${a.tone}">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                  <span class="impact-chip ${a.tone}">${escHtml(a.tag)}</span>
+                  <span class="mono text-muted" style="font-size:12px">${a.severity === 'critical' ? '極高警戒' : a.severity === 'warning' ? '異常警告' : '盤口提示'}</span>
+                </div>
+                <div style="font-size:15px;font-weight:700;line-height:1.45">${escHtml(a.title)}</div>
+                <div style="font-size:13px;color:var(--text-secondary)">${escHtml(a.detail)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
+            目前成交量與五檔掛單結構正常，無爆量或極端失衡異常（達 ${state.settings.volumeAlertRatio || 2}x 均量或單筆大單時將自動發出警告）。
+          </div>
+        `}
+      </div>
+
+      <!-- All Watchlist Volume Anomaly Log -->
+      <div>
+        <div class="section-subtitle">
+          📡 全自選股成交量異常警告紀錄
+          ${state.volumeLogs.length ? `<button type="button" class="btn-ghost" id="btn-clear-vol-logs" style="margin-left:auto">清除紀錄</button>` : ''}
+        </div>
+        ${state.volumeLogs.length ? `
+          <div class="ob-card">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>時間</th>
+                    <th>標的</th>
+                    <th>異常類型</th>
+                    <th class="num-col">當時價格</th>
+                    <th>詳細說明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${state.volumeLogs.slice(0, 20).map(log => `
+                    <tr style="cursor:pointer" data-vol-jump="${escHtml(log.symbol)}">
+                      <td class="mono text-muted">${escHtml(log.time)}</td>
+                      <td>
+                        <div style="font-weight:700">${escHtml(log.name)}</div>
+                        <div class="mono text-muted" style="font-size:12px">${escHtml(log.symbol)}</div>
+                      </td>
+                      <td><span class="impact-chip ${log.tone || 'catalyst'}">${escHtml(log.tag)}</span></td>
+                      <td class="num-col mono">${log.price != null ? fmtPrice(log.price) : '--'}</td>
+                      <td style="white-space:normal;min-width:220px">${escHtml(log.title)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : `
+          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
+            尚無爆量異常警告紀錄。盤中系統會持續自動監控所有自選股，一旦發現爆量、單筆大單或五檔極端失衡將立即跳出警告並記錄於此。
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-vol-alert-toggle')?.addEventListener('click', () => {
+    state.settings.volumeAlertEnabled = !state.settings.volumeAlertEnabled;
+    store.saveSettings(state.settings);
+    showToast(
+      state.settings.volumeAlertEnabled ? '已開啟爆量警告' : '已關閉爆量警告',
+      state.settings.volumeAlertEnabled ? '偵測到異常爆量時將跳出即時通知與提示音' : '仍會在面板顯示量能分析，但不再彈窗通知',
+      'info'
+    );
+    renderOrderBookPanel();
+  });
+
+  document.getElementById('select-vol-ratio')?.addEventListener('change', e => {
+    state.settings.volumeAlertRatio = Number(e.target.value);
+    store.saveSettings(state.settings);
+    evaluateVolumeAnomalies(false);
+    renderVolumeAlertBanner();
+    renderDetailTabBadges();
+    renderOrderBookPanel();
+  });
+
+  document.getElementById('btn-clear-vol-logs')?.addEventListener('click', () => {
+    state.volumeLogs = [];
+    store.saveVolumeLogs([]);
+    renderOrderBookPanel();
+  });
+
+  el.querySelectorAll('[data-vol-jump]').forEach(tr => {
+    tr.addEventListener('click', () => selectSymbol(tr.dataset.volJump));
+  });
 }
 
 function renderPerfReadout(point) {
@@ -1362,6 +1786,12 @@ function updateAlertBadge() {
 }
 
 function renderDetailTabBadges() {
+  const obBadge = document.getElementById('badge-orderbook');
+  if (obBadge) {
+    const rep = state.activeVolumeReport;
+    const warnCount = (rep?.anomalies || []).filter(a => a.severity === 'critical' || a.severity === 'warning').length;
+    obBadge.textContent = warnCount > 0 ? `⚡${warnCount}` : (rep?.volRatio ? `${rep.volRatio}x` : '正常');
+  }
   const advBadge = document.getElementById('badge-advisor');
   if (advBadge) {
     advBadge.textContent = state.signal?.ready ? state.signal.rating : '--';
@@ -1439,11 +1869,15 @@ function renderWatchRowHtml(item) {
   const active = state.activeSymbol === item.symbol ? 'active' : '';
   const sessClass = q?.session === 'NIGHT' ? 'night' : (q?.session === 'REGULAR' ? 'live' : '');
   const sessLabel = q?.sessionLabel || item.market;
+  const isHotVol = !!state.hotVolumeSymbols[item.symbol];
 
   return `
     <div class="watch-row ${active}" data-watch-sym="${escHtml(item.symbol)}">
       <div style="min-width:0">
-        <div class="watch-name">${escHtml(q?.name || item.name)}</div>
+        <div class="watch-name" style="display:flex;align-items:center;gap:6px">
+          <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(q?.name || item.name)}</span>
+          ${isHotVol ? `<span class="vol-hot-badge">🔥爆量</span>` : ''}
+        </div>
         <div class="watch-sym mono">
           <span>${escHtml(item.symbol)}</span>
           <span class="session-tag ${sessClass}">${escHtml(sessLabel)}</span>

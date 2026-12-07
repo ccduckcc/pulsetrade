@@ -4,6 +4,7 @@ const KEYS = {
   WATCHLIST: 'pulsetrade_watchlist_v1',
   ALERTS: 'pulsetrade_alerts_v1',
   ALERT_LOGS: 'pulsetrade_alert_logs_v1',
+  VOLUME_LOGS: 'pulsetrade_volume_logs_v1',
   PORTFOLIO: 'pulsetrade_portfolio_v1',
   SETTINGS: 'pulsetrade_settings_v1',
   WORKSPACE: 'pulsetrade_workspace_v1',
@@ -41,15 +42,18 @@ export const DEFAULT_SETTINGS = {
   refreshSec: 10,
   soundEnabled: true,
   usdTwd: 32.5,
+  volumeAlertEnabled: true,
+  volumeAlertRatio: 2.0,
 };
 
 export const DEFAULT_WORKSPACE = {
   view: 'terminal',        // 'terminal' | 'alerts' | 'portfolio'
-  detailTab: 'chart',      // 'chart' | 'perf' | 'advisor' | 'earnings' | 'news'
+  detailTab: 'chart',      // 'chart' | 'orderbook' | 'perf' | 'advisor' | 'earnings' | 'news'
   mobileTab: 'chart',      // 'chart' | 'watchlist' | 'alerts' | 'portfolio'
   activeSymbol: 'TXF:NIGHT',
   interval: '1m',
   perfRange: '1d',         // '1d' | '5d' | '10d' | '30d'
+  showInlineOrderBook: false,
   symbolIntervals: {},     // remembers last-used timeframe per symbol
   marketFilter: 'ALL',
   modalCategory: 'ALL',
@@ -101,6 +105,13 @@ export const store = {
     writeJson(KEYS.ALERT_LOGS, logs.slice(0, 50));
   },
 
+  getVolumeLogs() {
+    return readJson(KEYS.VOLUME_LOGS, []);
+  },
+  saveVolumeLogs(logs) {
+    writeJson(KEYS.VOLUME_LOGS, logs.slice(0, 60));
+  },
+
   getPortfolio() {
     return readJson(KEYS.PORTFOLIO, []);
   },
@@ -132,6 +143,7 @@ export const store = {
       activeSymbol: ws.activeSymbol,
       interval: ws.interval,
       perfRange: ws.perfRange || '1d',
+      showInlineOrderBook: !!ws.showInlineOrderBook,
       symbolIntervals: ws.symbolIntervals || {},
       marketFilter: ws.marketFilter,
       modalCategory: ws.modalCategory,

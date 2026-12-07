@@ -156,6 +156,35 @@ function fmtTaipeiLabelFromYmdTime(ymd, timeStr) {
   return hm ? `${mm}/${dd} ${hm}` : `${mm}/${dd}`;
 }
 
+function parsePipeLevels(priceStr, volStr) {
+  if (!priceStr || typeof priceStr !== 'string') return [];
+  const prices = priceStr.split('_').filter(Boolean);
+  const vols = (volStr || '').split('_').filter(Boolean);
+  const levels = [];
+  for (let i = 0; i < Math.min(5, prices.length); i++) {
+    const price = parseNum(prices[i]);
+    const volume = parseNum(vols[i]) ?? 0;
+    if (price !== null && price > 0) {
+      levels.push({ price: +price.toFixed(2), volume });
+    }
+  }
+  return levels;
+}
+
+function buildOrderBook(bids, asks, unit, singleVol) {
+  const totalBidVol = bids.reduce((s, x) => s + (x.volume || 0), 0);
+  const totalAskVol = asks.reduce((s, x) => s + (x.volume || 0), 0);
+  if (!bids.length && !asks.length) return null;
+  return {
+    unit,
+    singleVol: singleVol ?? null,
+    bids,
+    asks,
+    totalBidVol,
+    totalAskVol,
+  };
+}
+
 // 1. Fetch Taiwan Stocks from TWSE MIS
 async function fetchTwseQuotes(symbols) {
   if (!symbols.length) return {};
@@ -208,6 +237,10 @@ async function fetchTwseQuotes(symbols) {
       const isTradingDay = dow >= 1 && dow <= 5;
       const isOpen = isTradingDay && hm >= 900 && hm <= 1335;
 
+      const bids = parsePipeLevels(row.b, row.g);
+      const asks = parsePipeLevels(row.a, row.f);
+      const singleVol = parseNum(row.tv);
+
       results[sym] = {
         symbol: sym,
         name: NAME_MAP.get(sym) || row.n || code,
@@ -222,8 +255,10 @@ async function fetchTwseQuotes(symbols) {
         high: parseNum(row.h) ?? price,
         low: parseNum(row.l) ?? price,
         volume: parseNum(row.v) ?? 0,
+        singleVol,
         bid: bid ?? null,
         ask: ask ?? null,
+        orderBook: buildOrderBook(bids, asks, '張', singleVol),
         session: isOpen ? 'REGULAR' : 'CLOSED',
         sessionLabel: isOpen ? '盤中' : '收盤',
         updatedAt: row.d && row.t ? `${row.d} ${row.t}` : new Date().toISOString(),
@@ -249,7 +284,7 @@ async function fetchTwseQuotes(symbols) {
   return results;
 }
 
-// 2. Fetch TAIFEX Futures (Day & Night Sessions)
+// 2. Fetch TAIFEX Futures (Day & Night Sessions + Full 5-Level Order Book)
 async function fetchTaifexProduct(symbolKey) {
   const spec = TAIFEX_PRODUCTS[symbolKey];
   if (!spec) return null;
@@ -274,9 +309,13 @@ async function fetchTaifexProduct(symbolKey) {
   });
 
   const list = data?.RtData?.QuoteList || [];
-  // Filter out spot (-P) and calendar spreads (containing /)
+  // Filter out spot indices (-P, -S) and calendar spreads (containing /)
   const contracts = list.filter(
-    q => q.SymbolID && !q.SymbolID.endsWith('-P') && !q.SymbolID.includes('/')
+    q =>
+      q.SymbolID &&
+      !q.SymbolID.endsWith('-P') &&
+      !q.SymbolID.endsWith('-S') &&
+      !q.SymbolID.includes('/')
   );
 
   if (!contracts.length) return null;
@@ -291,12 +330,42 @@ async function fetchTaifexProduct(symbolKey) {
     }
   }
 
-  const refPrice = parseNum(primary.CRefPrice);
-  const lastPrice = parseNum(primary.CLastPrice) ?? parseNum(primary.CBidPrice1) ?? refPrice;
+  // Fetch full 5-level order book & single tick volume via getQuoteDetail
+  let detail = null;
+  try {
+    const detData = await fetchJsonWithTimeout('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Referer: 'https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/',
+      },
+      body: JSON.stringify({ SymbolID: [primary.SymbolID] }),
+    }, 4500);
+    detail = detData?.RtData?.QuoteList?.[0] || null;
+  } catch {
+    // Non-fatal: still return level-1 quote
+  }
+
+  const src = detail || primary;
+  const refPrice = parseNum(src.CRefPrice) ?? parseNum(primary.CRefPrice);
+  const lastPrice = parseNum(src.CLastPrice) ?? parseNum(primary.CLastPrice) ?? parseNum(src.CBidPrice1) ?? refPrice;
   if (lastPrice === null) return null;
 
   const diff = parseNum(primary.CDiff) ?? (refPrice !== null ? +(lastPrice - refPrice).toFixed(2) : 0);
   const diffRate = parseNum(primary.CDiffRate) ?? (refPrice ? +((diff / refPrice) * 100).toFixed(2) : 0);
+
+  const bids = [];
+  const asks = [];
+  for (let i = 1; i <= 5; i++) {
+    const bp = parseNum(src[`CBidPrice${i}`]);
+    const bv = parseNum(src[`CBidSize${i}`]) ?? 0;
+    if (bp !== null && bp > 0) bids.push({ price: +bp.toFixed(2), volume: bv });
+
+    const ap = parseNum(src[`CAskPrice${i}`]);
+    const av = parseNum(src[`CAskSize${i}`]) ?? 0;
+    if (ap !== null && ap > 0) asks.push({ price: +ap.toFixed(2), volume: av });
+  }
+  const singleVol = parseNum(src.CSingleVolume);
 
   // Accurate weekday-aware TAIFEX live session check (Taipei UTC+8)
   const nowTw = new Date(Date.now() + 8 * 3600 * 1000);
@@ -309,9 +378,10 @@ async function fetchTaifexProduct(symbolKey) {
     (dow >= 2 && dow <= 6 && hm <= 500);
   const isLive = isNightSpec ? isNightLive : isDayLive;
 
-  const timeStr = primary.CTime
-    ? `${primary.CTime.slice(0, 2)}:${primary.CTime.slice(2, 4)}:${primary.CTime.slice(4, 6)}`
+  const timeStr = (src.CTime || primary.CTime)
+    ? `${(src.CTime || primary.CTime).slice(0, 2)}:${(src.CTime || primary.CTime).slice(2, 4)}:${(src.CTime || primary.CTime).slice(4, 6)}`
     : '';
+  const cDate = src.CDate || primary.CDate;
 
   return {
     symbol: symbolKey,
@@ -326,16 +396,18 @@ async function fetchTaifexProduct(symbolKey) {
     prevClose: refPrice ?? lastPrice,
     change: diff,
     changePct: diffRate,
-    open: parseNum(primary.COpenPrice) ?? lastPrice,
-    high: parseNum(primary.CHighPrice) ?? lastPrice,
-    low: parseNum(primary.CLowPrice) ?? lastPrice,
-    volume: parseNum(primary.CTotalVolume) ?? 0,
-    bid: parseNum(primary.CBidPrice1),
-    ask: parseNum(primary.CAskPrice1),
+    open: parseNum(src.COpenPrice) ?? parseNum(primary.COpenPrice) ?? lastPrice,
+    high: parseNum(src.CHighPrice) ?? parseNum(primary.CHighPrice) ?? lastPrice,
+    low: parseNum(src.CLowPrice) ?? parseNum(primary.CLowPrice) ?? lastPrice,
+    volume: parseNum(src.CTotalVolume) ?? parseNum(primary.CTotalVolume) ?? 0,
+    singleVol,
+    bid: bids[0]?.price ?? parseNum(primary.CBidPrice1),
+    ask: asks[0]?.price ?? parseNum(primary.CAskPrice1),
+    orderBook: buildOrderBook(bids, asks, '口', singleVol),
     session: isNightSpec ? (isLive ? 'NIGHT' : 'CLOSED') : (isLive ? 'REGULAR' : 'CLOSED'),
     sessionLabel: isNightSpec ? (isLive ? '夜盤中' : '夜盤收盤') : (isLive ? '日盤中' : '日盤收盤'),
-    updatedAt: primary.CDate && timeStr ? `${primary.CDate} ${timeStr}` : new Date().toISOString(),
-    updatedAtLabel: fmtTaipeiLabelFromYmdTime(primary.CDate, timeStr),
+    updatedAt: cDate && timeStr ? `${cDate} ${timeStr}` : new Date().toISOString(),
+    updatedAtLabel: fmtTaipeiLabelFromYmdTime(cDate, timeStr),
   };
 }
 

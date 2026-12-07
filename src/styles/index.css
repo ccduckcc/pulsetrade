@@ -1670,4 +1670,251 @@ a {
   }
 }
 
+/* =====================================================================
+   5-Level Order Book (五檔模式) & Volume Anomaly Warning (成交量異常警告)
+   ===================================================================== */
+.vol-alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 22px;
+  background: rgba(239, 68, 68, 0.14);
+  border-bottom: 1px solid rgba(239, 68, 68, 0.36);
+  flex-wrap: wrap;
+}
+
+.vol-alert-banner.warning {
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom-color: rgba(245, 158, 11, 0.36);
+}
+
+.vol-alert-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 240px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.vol-hot-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.2);
+  color: #FCA5A5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  flex-shrink: 0;
+}
+
+.ob-wrap {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ob-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.ob-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ob-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ob-metric-card {
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 13px 15px;
+}
+
+.ob-metric-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ob-metric-val {
+  font-size: 20px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.ob-metric-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.ob-card {
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.ob-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.ob-power-wrap {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ob-power-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ob-power-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+.ob-power-bid {
+  background: var(--up);
+  transition: width 0.25s ease;
+}
+
+.ob-power-ask {
+  background: var(--down);
+  transition: width 0.25s ease;
+}
+
+.ob-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.ob-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.ob-col-bid {
+  border-right: 1px solid var(--border);
+}
+
+.ob-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: rgba(17, 22, 32, 0.7);
+  border-bottom: 1px solid var(--border);
+}
+
+.ob-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  font-size: 15px;
+  overflow: hidden;
+}
+
+.ob-row:last-child { border-bottom: none; }
+
+.ob-row-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  pointer-events: none;
+  z-index: 0;
+  transition: width 0.22s ease;
+}
+
+.ob-row-bid .ob-row-bar {
+  right: 0;
+  background: var(--up-bg);
+}
+
+.ob-row-ask .ob-row-bar {
+  left: 0;
+  background: var(--down-bg);
+}
+
+.ob-row > span {
+  position: relative;
+  z-index: 1;
+}
+
+.ob-big-tag {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  margin-left: 6px;
+}
+
+/* Inline 5-Level Order Book inside K-line Chart tab */
+.inline-ob-panel {
+  border-top: 1px solid var(--border);
+  background: #0D121B;
+  padding: 14px 16px;
+}
+
+.inline-ob-panel.hidden {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .ob-wrap {
+    padding: 14px;
+  }
+  .ob-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ob-row {
+    padding: 10px 10px;
+    font-size: 14px;
+  }
+}
+
+
 
