@@ -110,6 +110,7 @@ const state = {
   lastUpdated: null,
   deferredInstallPrompt: null,
   editingPortfolioId: null,
+  statsExpanded: false,
 };
 
 let chartPanel = null;
@@ -831,12 +832,12 @@ function mountShell() {
 
           <div class="topbar-actions">
             <button class="ctrl-btn primary" id="btn-open-search" title="支援中文搜尋全市場台美股與期貨 (快捷鍵 /)">
-              🔍 搜尋個股
+              🔍 搜尋
             </button>
-            <button class="ctrl-btn" id="btn-color-mode" title="切換台股紅漲綠跌 / 美股綠漲紅跌">
+            <button class="ctrl-btn desktop-only" id="btn-color-mode" title="切換台股紅漲綠跌 / 美股綠漲紅跌">
               ${state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌'}
             </button>
-            <select class="ctrl-select" id="select-refresh" aria-label="自動更新頻率">
+            <select class="ctrl-select desktop-only" id="select-refresh" aria-label="自動更新頻率">
               <option value="5" ${state.settings.refreshSec == 5 ? 'selected' : ''}>5秒更新</option>
               <option value="10" ${state.settings.refreshSec == 10 ? 'selected' : ''}>10秒更新</option>
               <option value="30" ${state.settings.refreshSec == 30 ? 'selected' : ''}>30秒更新</option>
@@ -846,8 +847,8 @@ function mountShell() {
               <span class="live-dot" id="live-dot"></span>
               <span id="last-updated-text" class="mono">同步中</span>
             </button>
-            <button class="ctrl-btn primary" id="btn-install-pwa" style="display:none">安裝 App</button>
-            ${isNativeApp() ? `<button class="ctrl-btn" id="btn-api-config" title="設定行情伺服器網址">⚙️ 伺服器</button>` : ''}
+            <button class="ctrl-btn" id="btn-open-settings" title="看盤設定與伺服器">⚙️</button>
+            <button class="ctrl-btn primary" id="btn-install-pwa" style="display:none">安裝</button>
           </div>
         </div>
 
@@ -873,18 +874,27 @@ function mountShell() {
           <div class="main-col" id="main-col">
             <div class="panel">
               <div class="quote-hero" id="quote-hero"></div>
-              <div id="vol-alert-banner-slot"></div>
-              <div id="event-banner-slot"></div>
+              <div id="unified-notice-slot"></div>
 
-              <!-- Categorized Workspace Sub-Tabs -->
-              <div class="detail-tabs" id="detail-tabs">
-                <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線圖表</button>
-                <button class="detail-tab ${state.detailTab === 'orderbook' ? 'active' : ''}" data-dtab="orderbook">📋 五檔與量能 <span class="badge-count" id="badge-orderbook">正常</span></button>
-                <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏦 分點籌碼 <span class="badge-count" id="badge-brokers">--</span></button>
-                <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅走勢</button>
-                <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 買賣建議 <span class="badge-count" id="badge-advisor">--</span></button>
-                <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說會重點 <span class="badge-count" id="badge-earnings">0</span></button>
-                <button class="detail-tab ${state.detailTab === 'news' ? 'active' : ''}" data-dtab="news">📰 新聞與重大事件 <span class="badge-count" id="badge-events">0</span></button>
+              <!-- 2-Group Categorized Feature Navigation -->
+              <div class="detail-nav-groups" id="detail-tabs">
+                <div class="detail-nav-group">
+                  <span class="detail-group-label">即時行情</span>
+                  <div class="detail-group-pills">
+                    <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線</button>
+                    <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅</button>
+                    <button class="detail-tab ${state.detailTab === 'orderbook' ? 'active' : ''}" data-dtab="orderbook">📋 五檔 <span class="badge-count" id="badge-orderbook">正常</span></button>
+                  </div>
+                </div>
+                <div class="detail-nav-group">
+                  <span class="detail-group-label">籌碼與資訊</span>
+                  <div class="detail-group-pills cols-4">
+                    <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏦 分點 <span class="badge-count" id="badge-brokers">--</span></button>
+                    <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 建議 <span class="badge-count" id="badge-advisor">--</span></button>
+                    <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說 <span class="badge-count" id="badge-earnings">0</span></button>
+                    <button class="detail-tab ${state.detailTab === 'news' ? 'active' : ''}" data-dtab="news">📰 新聞 <span class="badge-count" id="badge-events">0</span></button>
+                  </div>
+                </div>
               </div>
 
               <!-- Sub-Tab 1: K-Line Chart -->
@@ -997,19 +1007,46 @@ function mountShell() {
         </div>
       </div>
 
-      <!-- Android Native App Server URL Modal -->
-      <div class="modal-backdrop hidden" id="api-modal-backdrop" role="dialog" aria-modal="true" aria-label="設定行情伺服器網址">
+      <!-- Unified Settings & Server Modal -->
+      <div class="modal-backdrop hidden" id="api-modal-backdrop" role="dialog" aria-modal="true" aria-label="看盤設定">
         <div class="search-modal" style="max-width:460px">
           <div class="search-modal-head">
-            <span style="font-weight:700;flex:1">⚙️ 設定 Vercel 行情伺服器網址</span>
+            <span style="font-weight:700;flex:1">⚙️ 看盤設定</span>
             <button class="btn-ghost" id="btn-close-api" type="button">關閉</button>
           </div>
           <form class="form-body" id="api-base-form">
-            <div class="form-row">
-              <label class="form-label" for="input-api-base">請貼上你的 Vercel 部署網址（只需要設定一次）</label>
-              <input class="form-input mono" id="input-api-base" type="url" placeholder="https://pulsetrade-xxx.vercel.app" value="${escHtml(getApiBase())}" required />
+            <div class="form-row-2">
+              <div class="form-row">
+                <label class="form-label" for="set-color-mode">漲跌配色</label>
+                <select class="form-select" id="set-color-mode">
+                  <option value="tw" ${state.settings.colorMode === 'tw' ? 'selected' : ''}>台股（紅漲綠跌）</option>
+                  <option value="us" ${state.settings.colorMode === 'us' ? 'selected' : ''}>美股（綠漲紅跌）</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="set-refresh-sec">自動更新頻率</label>
+                <select class="form-select" id="set-refresh-sec">
+                  <option value="5" ${state.settings.refreshSec == 5 ? 'selected' : ''}>每 5 秒</option>
+                  <option value="10" ${state.settings.refreshSec == 10 ? 'selected' : ''}>每 10 秒</option>
+                  <option value="30" ${state.settings.refreshSec == 30 ? 'selected' : ''}>每 30 秒</option>
+                  <option value="0" ${state.settings.refreshSec == 0 ? 'selected' : ''}>手動更新</option>
+                </select>
+              </div>
             </div>
-            <button type="submit" class="btn-primary">儲存並立即連線</button>
+            <div class="form-row">
+              <label class="form-label" for="set-vol-alert">成交量異常即時警告</label>
+              <select class="form-select" id="set-vol-alert">
+                <option value="on" ${state.settings.volumeAlertEnabled ? 'selected' : ''}>開啟（爆量自動提醒與音效）</option>
+                <option value="off" ${!state.settings.volumeAlertEnabled ? 'selected' : ''}>關閉（僅面板顯示不彈窗）</option>
+              </select>
+            </div>
+            ${isNativeApp() ? `
+              <div class="form-row">
+                <label class="form-label" for="input-api-base">Vercel 行情伺服器網址（Android App 連線用）</label>
+                <input class="form-input mono" id="input-api-base" type="url" placeholder="https://pulsetrade-three.vercel.app" value="${escHtml(getApiBase())}" required />
+              </div>
+            ` : ''}
+            <button type="submit" class="btn-primary">儲存設定</button>
           </form>
         </div>
       </div>
@@ -1573,30 +1610,55 @@ function renderInlineOrderBook() {
   });
 }
 
-function renderVolumeAlertBanner() {
-  const slot = document.getElementById('vol-alert-banner-slot');
+function renderUnifiedNoticeStrip() {
+  const slot = document.getElementById('unified-notice-slot');
   if (!slot) return;
+
+  const chips = [];
+
+  // 1. Volume / Order Book anomaly chip
   const rep = state.activeVolumeReport;
-  const alerts = (rep?.anomalies || []).filter(a => a.severity === 'critical' || a.severity === 'warning');
-  if (!alerts.length) {
+  const volAlerts = (rep?.anomalies || []).filter(a => a.severity === 'critical' || a.severity === 'warning');
+  if (volAlerts.length) {
+    const top = volAlerts[0];
+    chips.push({
+      cls: top.severity === 'critical' ? 'critical' : 'warning',
+      text: `${top.tag}${volAlerts.length > 1 ? ` (+${volAlerts.length - 1})` : ''}`,
+      target: 'orderbook',
+    });
+  }
+
+  // 2. Major news / price event chip (deduplicated from volume spike)
+  const marketEvents = detectMarketEvents().filter(e => !e.tag.startsWith('爆量'));
+  const newsEvents = state.newsData?.majorEvents || [];
+  const totalEvents = marketEvents.length + newsEvents.length;
+  if (totalEvents > 0) {
+    const topLabel = marketEvents[0]?.tag || newsEvents[0]?.event?.tag || '重大事件';
+    chips.push({
+      cls: 'info',
+      text: `📰 ${topLabel} · 共 ${totalEvents} 則事件`,
+      target: 'news',
+    });
+  }
+
+  if (!chips.length) {
     slot.innerHTML = '';
     return;
   }
-  const top = alerts[0];
+
   slot.innerHTML = `
-    <div class="vol-alert-banner ${top.severity === 'critical' ? '' : 'warning'}">
-      <div class="vol-alert-banner-left">
-        <span class="impact-chip ${top.tone}">${escHtml(top.tag)}</span>
-        <span style="font-weight:700">${escHtml(top.title)}</span>
-      </div>
-      <button type="button" class="btn-ghost" id="btn-jump-orderbook">
-        查看五檔與量能異常 (${alerts.length}) →
-      </button>
+    <div class="notice-strip">
+      ${chips.map(c => `<button type="button" class="notice-chip ${c.cls}" data-notice-tab="${c.target}">${escHtml(c.text)} →</button>`).join('')}
     </div>
   `;
-  document.getElementById('btn-jump-orderbook')?.addEventListener('click', () => {
-    switchDetailTab('orderbook');
+
+  slot.querySelectorAll('[data-notice-tab]').forEach(btn => {
+    btn.addEventListener('click', () => switchDetailTab(btn.dataset.noticeTab));
   });
+}
+
+function renderVolumeAlertBanner() {
+  renderUnifiedNoticeStrip();
 }
 
 function renderOrderBookPanel() {
@@ -2243,11 +2305,10 @@ function renderQuoteHero() {
     <div class="quote-identity">
       <div class="quote-title-row">
         <h1>${escHtml(name)}</h1>
-        <span class="mono text-secondary" style="font-size:14px">${escHtml(state.activeSymbol)}</span>
+        <span class="mono text-secondary" style="font-size:13px">${escHtml(state.activeSymbol)}</span>
         ${q?.contractName ? `<span class="source-badge">${escHtml(q.contractName)}</span>` : ''}
-        ${q?.source ? `<span class="source-badge">${escHtml(q.source)}</span>` : ''}
         ${q?.sessionLabel ? `<span class="session-tag ${sessClass}">${escHtml(q.sessionLabel)}</span>` : ''}
-        ${q?.updatedAtLabel ? `<span class="mono text-muted" style="font-size:12px">報價時間 ${escHtml(q.updatedAtLabel)}</span>` : ''}
+        ${q?.updatedAtLabel ? `<span class="mono text-muted" style="font-size:12px">${escHtml(q.updatedAtLabel)}</span>` : ''}
       </div>
       <div class="quote-price-row">
         <span class="quote-big-price mono text-${d}">${q ? fmtPrice(q.price) : '--'}</span>
@@ -2257,14 +2318,26 @@ function renderQuoteHero() {
       </div>
       <div class="quote-actions-row">
         <button class="btn-watch-toggle ${watchMeta ? 'added' : ''}" id="btn-toggle-watch">
-          ${watchMeta ? '✓ 已在自選' : '+ 加入自選'}
+          ${watchMeta ? '✓ 已自選' : '+ 自選'}
         </button>
-        <button class="btn-ghost" id="btn-quick-alert">+ 設定到價警示</button>
-        <button class="btn-ghost" id="btn-quick-portfolio">+ 加入持股</button>
+        <button class="btn-ghost" id="btn-quick-alert">🔔 警示</button>
+        <button class="btn-ghost" id="btn-quick-portfolio">💼 持股</button>
       </div>
     </div>
 
-    <div class="quote-stats mono">
+    <!-- Compact 1-line summary bar on mobile with expandable details -->
+    <div class="quote-mini-bar mono">
+      <div class="quote-mini-metrics">
+        <span>高 <b class="text-up">${q ? fmtPrice(q.high) : '--'}</b></span>
+        <span>低 <b class="text-down">${q ? fmtPrice(q.low) : '--'}</b></span>
+        <span>量 <b>${q ? fmtVol(q.volume) : '--'}</b></span>
+      </div>
+      <button type="button" class="btn-ghost" id="btn-toggle-stats" style="padding:4px 9px;font-size:12px">
+        ${state.statsExpanded ? '收合 ▴' : '詳細 ▾'}
+      </button>
+    </div>
+
+    <div class="quote-stats mono ${state.statsExpanded ? '' : 'mobile-collapsed'}">
       <div class="stat-item"><span class="stat-label">開盤</span><span class="stat-val">${q ? fmtPrice(q.open) : '--'}</span></div>
       <div class="stat-item"><span class="stat-label">最高</span><span class="stat-val text-up">${q ? fmtPrice(q.high) : '--'}</span></div>
       <div class="stat-item"><span class="stat-label">最低</span><span class="stat-val text-down">${q ? fmtPrice(q.low) : '--'}</span></div>
@@ -2275,6 +2348,11 @@ function renderQuoteHero() {
       <div class="stat-item"><span class="stat-label">幣別</span><span class="stat-val">${escHtml(q?.currency || '--')}</span></div>
     </div>
   `;
+
+  document.getElementById('btn-toggle-stats')?.addEventListener('click', () => {
+    state.statsExpanded = !state.statsExpanded;
+    renderQuoteHero();
+  });
 
   document.getElementById('btn-toggle-watch')?.addEventListener('click', () => {
     toggleWatchlist(state.activeSymbol, name, q?.market);
@@ -2303,44 +2381,8 @@ function renderQuoteHero() {
   });
 }
 
-// Prominent Major Price-Impacting Event Alert Banner
 function renderEventBanner() {
-  const slot = document.getElementById('event-banner-slot');
-  if (!slot) return;
-
-  const marketEvents = detectMarketEvents();
-  const newsEvents = state.newsData?.majorEvents || [];
-  const total = marketEvents.length + newsEvents.length;
-
-  if (!total) {
-    slot.innerHTML = '';
-    return;
-  }
-
-  const topMarket = marketEvents[0];
-  const topNews = newsEvents[0];
-  const highlight = topMarket || {
-    impact: topNews.event.impact,
-    impactLabel: topNews.event.impactLabel,
-    tag: topNews.event.tag,
-    title: topNews.title,
-  };
-
-  slot.innerHTML = `
-    <div class="event-banner ${highlight.impact}">
-      <div class="event-banner-left">
-        <span class="impact-chip ${highlight.impact}">⚡ ${escHtml(highlight.impactLabel)} · ${escHtml(highlight.tag)}</span>
-        <span style="font-weight:600">${escHtml(highlight.title)}</span>
-      </div>
-      <button type="button" class="btn-ghost" id="btn-jump-events">
-        查看全部 ${total} 則重大事件與新聞 →
-      </button>
-    </div>
-  `;
-
-  document.getElementById('btn-jump-events')?.addEventListener('click', () => {
-    switchDetailTab('news');
-  });
+  renderUnifiedNoticeStrip();
 }
 
 function renderChartStatus(msg) {
@@ -3239,12 +3281,18 @@ if ('serviceWorker' in navigator && !isNativeApp()) {
 
 function bindNativeServerModal() {
   const backdrop = document.getElementById('api-modal-backdrop');
-  const openBtn = document.getElementById('btn-api-config');
+  const openBtn = document.getElementById('btn-open-settings');
   const closeBtn = document.getElementById('btn-close-api');
   const form = document.getElementById('api-base-form');
+  const colorSel = document.getElementById('set-color-mode');
+  const refreshSel = document.getElementById('set-refresh-sec');
+  const volSel = document.getElementById('set-vol-alert');
   const input = document.getElementById('input-api-base');
 
   const open = () => {
+    if (colorSel) colorSel.value = state.settings.colorMode;
+    if (refreshSel) refreshSel.value = String(state.settings.refreshSec);
+    if (volSel) volSel.value = state.settings.volumeAlertEnabled ? 'on' : 'off';
     if (input) input.value = getApiBase();
     backdrop?.classList.remove('hidden');
   };
@@ -3258,20 +3306,54 @@ function bindNativeServerModal() {
 
   form?.addEventListener('submit', e => {
     e.preventDefault();
-    const val = (input?.value || '').trim();
-    if (!/^https?:\/\//i.test(val)) {
-      showToast('網址格式錯誤', '請輸入以 https:// 開頭的 Vercel 網址', 'alert');
-      return;
+
+    if (colorSel) {
+      state.settings.colorMode = colorSel.value === 'us' ? 'us' : 'tw';
+      document.documentElement.dataset.colorMode = state.settings.colorMode;
+      const deskColorBtn = document.getElementById('btn-color-mode');
+      if (deskColorBtn) deskColorBtn.textContent = state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌';
+      chartPanel?.setColorMode(state.settings.colorMode);
+      perfChart?.setColorMode(state.settings.colorMode);
     }
-    saveApiBase(val);
+
+    if (refreshSel) {
+      state.settings.refreshSec = Number(refreshSel.value);
+      const deskRef = document.getElementById('select-refresh');
+      if (deskRef) deskRef.value = String(state.settings.refreshSec);
+      restartPolling();
+    }
+
+    if (volSel) {
+      state.settings.volumeAlertEnabled = volSel.value === 'on';
+    }
+
+    store.saveSettings(state.settings);
+
+    let apiChanged = false;
+    if (input) {
+      const val = input.value.trim();
+      if (!/^https?:\/\//i.test(val)) {
+        showToast('網址格式錯誤', '請輸入以 https:// 開頭的 Vercel 網址', 'alert');
+        return;
+      }
+      if (val.replace(/\/+$/, '') !== getApiBase()) {
+        saveApiBase(val);
+        apiChanged = true;
+      }
+    }
+
     close();
-    showToast('已儲存伺服器', `連線至 ${getApiBase()}`, 'info');
-    fetchQuotes();
-    fetchHistory(state.activeSymbol, state.interval);
-    fetchPerformance(state.activeSymbol);
-    fetchBrokers(state.activeSymbol, state.brokerPeriod);
-    fetchNews(state.activeSymbol);
-    fetchEarnings(state.activeSymbol);
+    showToast('設定已儲存', '看盤偏好設定已套用並記住', 'info');
+    if (state.detailTab === 'orderbook') renderOrderBookPanel();
+
+    if (apiChanged) {
+      fetchQuotes();
+      fetchHistory(state.activeSymbol, state.interval);
+      fetchPerformance(state.activeSymbol);
+      fetchBrokers(state.activeSymbol, state.brokerPeriod);
+      fetchNews(state.activeSymbol);
+      fetchEarnings(state.activeSymbol);
+    }
   });
 
   if (isNativeApp() && !getApiBase()) {
