@@ -218,18 +218,48 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
-function showToast(title, body, type = 'alert') {
+function showToast(title, body, type = 'alert', onClick = null) {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
+
+  // Never flood or cover the screen: max 1 toast on mobile, max 2 on desktop
+  const maxToasts = window.innerWidth <= 960 ? 1 : 2;
+  while (stack.children.length >= maxToasts) {
+    stack.firstElementChild?.remove();
+  }
+
   const el = document.createElement('div');
-  el.className = `toast ${type}`;
-  el.innerHTML = `<div class="toast-title">${escHtml(title)}</div><div class="toast-body">${escHtml(body)}</div>`;
-  stack.appendChild(el);
-  setTimeout(() => {
+  el.className = `toast ${type}${onClick ? ' clickable' : ''}`;
+  el.innerHTML = `
+    <div class="toast-content">
+      <div class="toast-title">${escHtml(title)}</div>
+      ${body ? `<div class="toast-body">${escHtml(body)}</div>` : ''}
+    </div>
+    <button type="button" class="toast-close" aria-label="關閉通知">✕</button>
+  `;
+
+  let removed = false;
+  const dismiss = () => {
+    if (removed) return;
+    removed = true;
     el.style.opacity = '0';
-    el.style.transition = 'opacity 0.25s';
-    setTimeout(() => el.remove(), 260);
-  }, 5500);
+    el.style.transform = 'translateY(8px)';
+    el.style.transition = 'opacity 0.2s, transform 0.2s';
+    setTimeout(() => el.remove(), 210);
+  };
+
+  el.querySelector('.toast-close')?.addEventListener('click', e => {
+    e.stopPropagation();
+    dismiss();
+  });
+
+  el.addEventListener('click', () => {
+    if (typeof onClick === 'function') onClick();
+    dismiss();
+  });
+
+  stack.appendChild(el);
+  setTimeout(dismiss, 3800);
 }
 
 // Resolve user-typed stock input (Chinese name, bare 4-digit TW code, or ticker) to exact symbol
@@ -672,6 +702,8 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
 
 function evaluatePriceAlerts() {
   let changed = false;
+  const triggered = [];
+
   for (const alert of state.alerts) {
     if (!alert.active) continue;
     const q = state.quotes[alert.symbol];
@@ -696,7 +728,6 @@ function evaluatePriceAlerts() {
       alert.triggeredPrice = q.price;
       changed = true;
 
-      const title = `到價警示：${q.name} (${alert.symbol})`;
       const body = alert.note ? `${reason} — ${alert.note}` : reason;
       state.alertLogs.unshift({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -705,10 +736,7 @@ function evaluatePriceAlerts() {
         message: body,
         time: new Date().toLocaleTimeString('zh-TW', { hour12: false }),
       });
-
-      showToast(title, body, 'alert');
-      if (state.settings.soundEnabled) playAlertChime();
-      sendBrowserNotification(title, body);
+      triggered.push({ symbol: alert.symbol, name: q.name, body });
     }
   }
 
@@ -716,6 +744,26 @@ function evaluatePriceAlerts() {
     store.saveAlerts(state.alerts);
     store.saveAlertLogs(state.alertLogs);
     updateAlertBadge();
+
+    if (triggered.length === 1) {
+      const t = triggered[0];
+      const title = `🔔 到價警示：${t.name}`;
+      showToast(title, t.body, 'alert', () => {
+        if (window.innerWidth <= 960) switchMobileTab('alerts');
+        else switchView('alerts');
+      });
+      sendBrowserNotification(title, t.body);
+    } else if (triggered.length > 1) {
+      const names = [...new Set(triggered.map(t => t.name))].slice(0, 2).join('、');
+      const title = `🔔 ${triggered.length} 筆到價警示已觸發`;
+      const body = `${names} 等（點擊查看警示紀錄）`;
+      showToast(title, body, 'alert', () => {
+        if (window.innerWidth <= 960) switchMobileTab('alerts');
+        else switchView('alerts');
+      });
+      sendBrowserNotification(title, body);
+    }
+    if (triggered.length > 0 && state.settings.soundEnabled) playAlertChime();
   }
 }
 
@@ -723,8 +771,9 @@ function evaluateVolumeAnomalies(scanWatchlist = false) {
   const threshold = Number(state.settings.volumeAlertRatio) || 2.0;
   const now = Date.now();
   const COOLDOWN_MS = 90 * 1000;
+  const newlyTriggered = [];
 
-  const triggerAnomalyAlert = (sym, q, anomaly) => {
+  const recordAnomaly = (sym, q, anomaly) => {
     state.hotVolumeSymbols[sym] = now;
     const cdKey = `${sym}:${anomaly.type}`;
     const lastFired = state.volAlertCooldown[cdKey] || 0;
@@ -746,13 +795,12 @@ function evaluateVolumeAnomalies(scanWatchlist = false) {
     state.volumeLogs = state.volumeLogs.slice(0, 60);
     store.saveVolumeLogs(state.volumeLogs);
 
-    if (state.settings.volumeAlertEnabled) {
-      const title = `成交量異常警告：${q?.name || sym} (${sym})`;
-      const body = `${anomaly.tag} — ${anomaly.title}`;
-      showToast(title, body, 'alert');
-      if (state.settings.soundEnabled) playAlertChime();
-      sendBrowserNotification(title, body);
-    }
+    newlyTriggered.push({
+      symbol: sym,
+      name: q?.name || sym,
+      tag: anomaly.tag,
+      title: anomaly.title,
+    });
   };
 
   // 1. Deep analysis on active symbol (K-bar volume ratio + tick delta + 5-level book)
@@ -768,7 +816,7 @@ function evaluateVolumeAnomalies(scanWatchlist = false) {
 
   for (const a of activeReport.anomalies) {
     if (a.severity === 'critical' || a.severity === 'warning') {
-      triggerAnomalyAlert(state.activeSymbol, activeQuote, a);
+      recordAnomaly(state.activeSymbol, activeQuote, a);
     }
   }
 
@@ -786,10 +834,34 @@ function evaluateVolumeAnomalies(scanWatchlist = false) {
       });
       for (const a of rep.anomalies) {
         if (a.severity === 'critical' || a.severity === 'warning') {
-          triggerAnomalyAlert(item.symbol, q, a);
+          recordAnomaly(item.symbol, q, a);
         }
       }
     }
+  }
+
+  // Emit AT MOST 1 concise toast + 1 sound per scan so alerts NEVER flood or cover the screen
+  if (state.settings.volumeAlertEnabled && newlyTriggered.length > 0) {
+    const openOrderBook = () => {
+      if (window.innerWidth <= 960) switchMobileTab('chart');
+      else switchView('terminal');
+      switchDetailTab('orderbook');
+    };
+    if (newlyTriggered.length === 1) {
+      const hit = newlyTriggered[0];
+      const title = `⚡ 量能異常：${hit.name}`;
+      const body = `${hit.tag}（點此查看五檔）`;
+      showToast(title, body, 'alert', openOrderBook);
+      sendBrowserNotification(title, `${hit.tag} — ${hit.title}`);
+    } else {
+      const uniqueNames = [...new Set(newlyTriggered.map(h => h.name))];
+      const preview = uniqueNames.slice(0, 2).join('、');
+      const title = `⚡ ${uniqueNames.length} 檔量能異常（${preview}${uniqueNames.length > 2 ? ' 等' : ''}）`;
+      const body = `點此前往「五檔」查看完整異常清單`;
+      showToast(title, body, 'alert', openOrderBook);
+      sendBrowserNotification(title, body);
+    }
+    if (state.settings.soundEnabled) playAlertChime();
   }
 
   // Expire hot badges older than 5 minutes
@@ -814,9 +886,26 @@ function restartPolling() {
   }
 }
 
+function getFontScaleLabel(scale) {
+  if (scale === 'xl') return '字 2x';
+  if (scale === 'lg') return '字 1.5x';
+  return '字 1x';
+}
+
+function applyFontScale(scale) {
+  const valid = ['normal', 'lg', 'xl'].includes(scale) ? scale : 'xl';
+  state.settings.fontScale = valid;
+  document.documentElement.dataset.fontScale = valid;
+  const quickBtn = document.getElementById('btn-font-scale');
+  if (quickBtn) quickBtn.textContent = getFontScaleLabel(valid);
+  chartPanel?.setFontScale(valid);
+  perfChart?.setFontScale(valid);
+}
+
 // Initial Shell Skeleton (restores all persisted user preferences!)
 function mountShell() {
   document.documentElement.dataset.colorMode = state.settings.colorMode;
+  document.documentElement.dataset.fontScale = state.settings.fontScale || 'xl';
 
   document.getElementById('app').innerHTML = `
     <div class="shell">
@@ -830,14 +919,17 @@ function mountShell() {
           </div>
 
           <nav class="nav-tabs" aria-label="主導覽">
-            <button class="nav-tab ${state.view === 'terminal' ? 'active' : ''}" data-nav="terminal" id="nav-terminal">行情看盤</button>
-            <button class="nav-tab ${state.view === 'alerts' ? 'active' : ''}" data-nav="alerts" id="nav-alerts">到價警示 <span class="badge-count" id="alert-badge">0</span></button>
-            <button class="nav-tab ${state.view === 'portfolio' ? 'active' : ''}" data-nav="portfolio" id="nav-portfolio">持股損益</button>
+            <button class="nav-tab cat-blue ${state.view === 'terminal' ? 'active' : ''}" data-nav="terminal" id="nav-terminal">📈 行情看盤</button>
+            <button class="nav-tab cat-rose ${state.view === 'alerts' ? 'active' : ''}" data-nav="alerts" id="nav-alerts">🔔 到價警示 <span class="badge-count" id="alert-badge">0</span></button>
+            <button class="nav-tab cat-green ${state.view === 'portfolio' ? 'active' : ''}" data-nav="portfolio" id="nav-portfolio">💼 持股損益</button>
           </nav>
 
           <div class="topbar-actions">
             <button class="ctrl-btn primary" id="btn-open-search" title="支援中文搜尋全市場台美股與期貨 (快捷鍵 /)">
               🔍 搜尋
+            </button>
+            <button class="ctrl-btn font-btn" id="btn-font-scale" title="一鍵切換字體大小（2x / 1.5x / 標準）">
+              ${getFontScaleLabel(state.settings.fontScale || 'xl')}
             </button>
             <button class="ctrl-btn desktop-only" id="btn-color-mode" title="切換台股紅漲綠跌 / 美股綠漲紅跌">
               ${state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌'}
@@ -852,7 +944,7 @@ function mountShell() {
               <span class="live-dot" id="live-dot"></span>
               <span id="last-updated-text" class="mono">同步中</span>
             </button>
-            <button class="ctrl-btn" id="btn-open-settings" title="看盤設定與伺服器">⚙️</button>
+            <button class="ctrl-btn" id="btn-open-settings" title="看盤設定">⚙️</button>
             <button class="ctrl-btn primary" id="btn-install-pwa" style="display:none">安裝</button>
           </div>
         </div>
@@ -865,7 +957,11 @@ function mountShell() {
       <main class="workspace">
         <!-- View 1: Terminal -->
         <section id="view-terminal" class="terminal-grid">
-          <aside class="panel watchlist-panel" id="watchlist-panel">
+          <aside class="panel watchlist-panel section-block cat-amber" id="watchlist-panel">
+            <div class="section-block-head">
+              <span class="section-block-title">⭐ 自選股分類清單</span>
+              <span class="section-major-tag">大項</span>
+            </div>
             <div class="search-box">
               <input type="text" class="search-input" id="symbol-search" placeholder="中文股名 / 代號搜尋（如 國巨、大立光、2330、NVDA）" autocomplete="off" />
               <div class="search-dropdown" id="search-dropdown" style="display:none"></div>
@@ -877,25 +973,41 @@ function mountShell() {
           </aside>
 
           <div class="main-col" id="main-col">
-            <div class="panel">
-              <div class="quote-hero" id="quote-hero"></div>
+            <div class="panel main-terminal-panel">
+              <div class="quote-hero cat-blue" id="quote-hero"></div>
               <div id="unified-notice-slot"></div>
 
-              <!-- 2-Group Categorized Feature Navigation -->
+              <!-- 3 Color-Coded Major Category Navigation Blocks (大項色塊 + 小項功能鈕) -->
               <div class="detail-nav-groups" id="detail-tabs">
-                <div class="detail-nav-group">
-                  <span class="detail-group-label">即時行情</span>
-                  <div class="detail-group-pills">
+                <div class="detail-nav-group cat-blue">
+                  <div class="detail-group-head">
+                    <span class="detail-group-label">📊 即時看盤</span>
+                    <span class="detail-group-hint">走勢・漲幅・五檔</span>
+                  </div>
+                  <div class="detail-group-pills cols-3">
                     <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線</button>
                     <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅</button>
                     <button class="detail-tab ${state.detailTab === 'orderbook' ? 'active' : ''}" data-dtab="orderbook">📋 五檔 <span class="badge-count" id="badge-orderbook">正常</span></button>
                   </div>
                 </div>
-                <div class="detail-nav-group">
-                  <span class="detail-group-label">籌碼與資訊</span>
-                  <div class="detail-group-pills cols-4">
+
+                <div class="detail-nav-group cat-purple">
+                  <div class="detail-group-head">
+                    <span class="detail-group-label">🏦 籌碼與策略</span>
+                    <span class="detail-group-hint">分點・買賣評分</span>
+                  </div>
+                  <div class="detail-group-pills cols-2">
                     <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏦 分點 <span class="badge-count" id="badge-brokers">--</span></button>
                     <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 建議 <span class="badge-count" id="badge-advisor">--</span></button>
+                  </div>
+                </div>
+
+                <div class="detail-nav-group cat-green">
+                  <div class="detail-group-head">
+                    <span class="detail-group-label">📰 情報與新聞</span>
+                    <span class="detail-group-hint">法說・重大事件</span>
+                  </div>
+                  <div class="detail-group-pills cols-2">
                     <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說 <span class="badge-count" id="badge-earnings">0</span></button>
                     <button class="detail-tab ${state.detailTab === 'news' ? 'active' : ''}" data-dtab="news">📰 新聞 <span class="badge-count" id="badge-events">0</span></button>
                   </div>
@@ -903,69 +1015,95 @@ function mountShell() {
               </div>
 
               <!-- Sub-Tab 1: K-Line Chart -->
-              <div id="dtab-chart">
-                <div class="chart-toolbar">
-                  <div class="tf-group" id="tf-group">
-                    ${TIMEFRAMES.map(tf => `<button class="tf-btn ${tf.id === state.interval ? 'active' : ''}" data-tf="${tf.id}">${tf.label}</button>`).join('')}
+              <div id="dtab-chart" class="tab-content-wrap">
+                <div class="section-block cat-blue">
+                  <div class="section-block-head">
+                    <span class="section-block-title">📈 K 線走勢與技術指標</span>
+                    <span class="section-major-tag">即時看盤</span>
                   </div>
-                  <div class="overlay-group" id="overlay-group">
-                    <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA 均線</button>
-                    <button class="ind-btn ${state.overlays.bb ? 'active' : ''}" data-ind="bb">布林通道</button>
-                    <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
-                    <button class="ind-btn ${state.overlays.rsi ? 'active' : ''}" data-ind="rsi">RSI</button>
-                    <button class="ind-btn ${state.overlays.macd ? 'active' : ''}" data-ind="macd">MACD</button>
-                    <button class="ind-btn ${state.showInlineOrderBook ? 'active' : ''}" id="btn-inline-ob" type="button">五檔模式</button>
+                  <div class="chart-toolbar">
+                    <div class="toolbar-sub-group">
+                      <span class="sub-item-tag">週期</span>
+                      <div class="tf-group" id="tf-group">
+                        ${TIMEFRAMES.map(tf => `<button class="tf-btn ${tf.id === state.interval ? 'active' : ''}" data-tf="${tf.id}">${tf.label}</button>`).join('')}
+                      </div>
+                    </div>
+                    <div class="toolbar-sub-group">
+                      <span class="sub-item-tag">指標</span>
+                      <div class="overlay-group" id="overlay-group">
+                        <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA 均線</button>
+                        <button class="ind-btn ${state.overlays.bb ? 'active' : ''}" data-ind="bb">布林</button>
+                        <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
+                        <button class="ind-btn ${state.overlays.rsi ? 'active' : ''}" data-ind="rsi">RSI</button>
+                        <button class="ind-btn ${state.overlays.macd ? 'active' : ''}" data-ind="macd">MACD</button>
+                        <button class="ind-btn ${state.showInlineOrderBook ? 'active' : ''}" id="btn-inline-ob" type="button">五檔模式</button>
+                      </div>
+                    </div>
                   </div>
+
+                  <div id="chart-note" class="chart-note" style="display:none"></div>
+                  <div id="chart-legend" class="chart-legend mono"></div>
+
+                  <div class="chart-stack">
+                    <div id="chart-main"></div>
+                    <div class="subchart-wrap ${state.overlays.rsi ? '' : 'hidden'}" id="wrap-rsi">
+                      <span class="subchart-label" id="label-rsi">RSI(14)</span>
+                      <div id="chart-rsi"></div>
+                    </div>
+                    <div class="subchart-wrap ${state.overlays.macd ? '' : 'hidden'}" id="wrap-macd">
+                      <span class="subchart-label" id="label-macd">MACD(12, 26, 9)</span>
+                      <div id="chart-macd"></div>
+                    </div>
+                  </div>
+
+                  <!-- Optional Inline 5-Level Order Book under K-Line -->
+                  <div class="inline-ob-panel ${state.showInlineOrderBook ? '' : 'hidden'}" id="inline-ob-panel"></div>
                 </div>
-
-                <div id="chart-note" class="chart-note" style="display:none"></div>
-                <div id="chart-legend" class="chart-legend mono"></div>
-
-                <div class="chart-stack">
-                  <div id="chart-main"></div>
-                  <div class="subchart-wrap ${state.overlays.rsi ? '' : 'hidden'}" id="wrap-rsi">
-                    <span class="subchart-label" id="label-rsi">RSI(14)</span>
-                    <div id="chart-rsi"></div>
-                  </div>
-                  <div class="subchart-wrap ${state.overlays.macd ? '' : 'hidden'}" id="wrap-macd">
-                    <span class="subchart-label" id="label-macd">MACD(12, 26, 9)</span>
-                    <div id="chart-macd"></div>
-                  </div>
-                </div>
-
-                <!-- Optional Inline 5-Level Order Book under K-Line -->
-                <div class="inline-ob-panel ${state.showInlineOrderBook ? '' : 'hidden'}" id="inline-ob-panel"></div>
               </div>
 
               <!-- Sub-Tab 2: 5-Level Order Book & Volume Anomaly Monitor -->
-              <div id="dtab-orderbook" style="display:none"></div>
+              <div id="dtab-orderbook" class="tab-content-wrap" style="display:none"></div>
 
               <!-- Sub-Tab 3: Broker-Branch Buy/Sell Flow (券商分點進出) -->
-              <div id="dtab-brokers" style="display:none"></div>
+              <div id="dtab-brokers" class="tab-content-wrap" style="display:none"></div>
 
-              <!-- Sub-Tab 3: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
-              <div id="dtab-perf" style="display:none">
+              <!-- Sub-Tab 4: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
+              <div id="dtab-perf" class="tab-content-wrap" style="display:none">
                 <div class="perf-wrap">
-                  <div class="perf-cards-grid" id="perf-cards-grid"></div>
-                  <div id="perf-note" class="chart-note" style="display:none;border-radius:var(--radius-sm)"></div>
-                  <div class="perf-chart-box">
-                    <div class="perf-stats-bar mono">
-                      <div class="perf-hover-readout" id="perf-hover-readout">載入漲幅線圖中...</div>
-                      <div class="perf-extremes" id="perf-extremes"></div>
+                  <div class="section-block cat-blue">
+                    <div class="section-block-head">
+                      <span class="section-block-title">📊 多週期漲幅總覽</span>
+                      <span class="section-major-tag">點選切換線圖</span>
                     </div>
-                    <div id="chart-perf"></div>
+                    <div class="section-block-body">
+                      <div class="perf-cards-grid" id="perf-cards-grid"></div>
+                    </div>
+                  </div>
+                  <div id="perf-note" class="chart-note" style="display:none;border-radius:var(--radius-sm)"></div>
+                  <div class="section-block cat-purple">
+                    <div class="section-block-head">
+                      <span class="section-block-title">📈 區間漲幅走勢線圖</span>
+                      <span class="section-major-tag">互動圖表</span>
+                    </div>
+                    <div class="perf-chart-box">
+                      <div class="perf-stats-bar mono">
+                        <div class="perf-hover-readout" id="perf-hover-readout">載入漲幅線圖中...</div>
+                        <div class="perf-extremes" id="perf-extremes"></div>
+                      </div>
+                      <div id="chart-perf"></div>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <!-- Sub-Tab 3: Buy/Sell Signal Advisor -->
-              <div id="dtab-advisor" style="display:none"></div>
+              <!-- Sub-Tab 5: Buy/Sell Signal Advisor -->
+              <div id="dtab-advisor" class="tab-content-wrap" style="display:none"></div>
 
-              <!-- Sub-Tab 4: Earnings Call Summary (法說會重點整理) -->
-              <div id="dtab-earnings" style="display:none"></div>
+              <!-- Sub-Tab 6: Earnings Call Summary (法說會重點整理) -->
+              <div id="dtab-earnings" class="tab-content-wrap" style="display:none"></div>
 
-              <!-- Sub-Tab 5: News & Major Price-Impacting Events -->
-              <div id="dtab-news" style="display:none"></div>
+              <!-- Sub-Tab 7: News & Major Price-Impacting Events -->
+              <div id="dtab-news" class="tab-content-wrap" style="display:none"></div>
             </div>
           </div>
         </section>
@@ -977,12 +1115,12 @@ function mountShell() {
         <section id="view-portfolio" style="display:none"></section>
       </main>
 
-      <!-- Mobile Bottom Navigation -->
+      <!-- Mobile Bottom Navigation (Color-Coded Major Categories) -->
       <nav class="mobile-nav" aria-label="行動導覽">
-        <button class="mobile-nav-btn ${state.mobileTab === 'chart' ? 'active' : ''}" data-mob="chart">📈<span>看盤</span></button>
-        <button class="mobile-nav-btn ${state.mobileTab === 'watchlist' ? 'active' : ''}" data-mob="watchlist">⭐<span>自選</span></button>
-        <button class="mobile-nav-btn ${state.mobileTab === 'alerts' ? 'active' : ''}" data-mob="alerts">🔔<span>警示</span></button>
-        <button class="mobile-nav-btn ${state.mobileTab === 'portfolio' ? 'active' : ''}" data-mob="portfolio">💼<span>持股</span></button>
+        <button class="mobile-nav-btn cat-blue ${state.mobileTab === 'chart' ? 'active' : ''}" data-mob="chart"><span class="mob-ico">📈</span><span>看盤</span></button>
+        <button class="mobile-nav-btn cat-amber ${state.mobileTab === 'watchlist' ? 'active' : ''}" data-mob="watchlist"><span class="mob-ico">⭐</span><span>自選</span></button>
+        <button class="mobile-nav-btn cat-rose ${state.mobileTab === 'alerts' ? 'active' : ''}" data-mob="alerts"><span class="mob-ico">🔔</span><span>警示</span></button>
+        <button class="mobile-nav-btn cat-green ${state.mobileTab === 'portfolio' ? 'active' : ''}" data-mob="portfolio"><span class="mob-ico">💼</span><span>持股</span></button>
       </nav>
 
       <div class="toast-stack" id="toast-stack"></div>
@@ -991,7 +1129,7 @@ function mountShell() {
       <div class="modal-backdrop hidden" id="search-modal-backdrop" role="dialog" aria-modal="true" aria-label="搜尋並加入個股">
         <div class="search-modal">
           <div class="search-modal-head">
-            <span style="font-size:18px">🔍</span>
+            <span style="font-size:22px">🔍</span>
             <input
               type="text"
               class="search-modal-input"
@@ -1014,12 +1152,20 @@ function mountShell() {
 
       <!-- Unified Settings & Server Modal -->
       <div class="modal-backdrop hidden" id="api-modal-backdrop" role="dialog" aria-modal="true" aria-label="看盤設定">
-        <div class="search-modal" style="max-width:460px">
+        <div class="search-modal" style="max-width:500px">
           <div class="search-modal-head">
             <span style="font-weight:700;flex:1">⚙️ 看盤設定</span>
             <button class="btn-ghost" id="btn-close-api" type="button">關閉</button>
           </div>
           <form class="form-body" id="api-base-form">
+            <div class="form-row">
+              <label class="form-label" for="set-font-scale">字體大小模式</label>
+              <select class="form-select" id="set-font-scale">
+                <option value="xl" ${(state.settings.fontScale || 'xl') === 'xl' ? 'selected' : ''}>超大 2x（高易讀推薦）</option>
+                <option value="lg" ${state.settings.fontScale === 'lg' ? 'selected' : ''}>放大 1.5x</option>
+                <option value="normal" ${state.settings.fontScale === 'normal' ? 'selected' : ''}>標準 1x</option>
+              </select>
+            </div>
             <div class="form-row-2">
               <div class="form-row">
                 <label class="form-label" for="set-color-mode">漲跌配色</label>
@@ -1039,10 +1185,10 @@ function mountShell() {
               </div>
             </div>
             <div class="form-row">
-              <label class="form-label" for="set-vol-alert">成交量異常即時警告</label>
+              <label class="form-label" for="set-vol-alert">成交量異常即時推播</label>
               <select class="form-select" id="set-vol-alert">
-                <option value="on" ${state.settings.volumeAlertEnabled ? 'selected' : ''}>開啟（爆量自動提醒與音效）</option>
-                <option value="off" ${!state.settings.volumeAlertEnabled ? 'selected' : ''}>關閉（僅面板顯示不彈窗）</option>
+                <option value="on" ${state.settings.volumeAlertEnabled ? 'selected' : ''}>開啟（精簡單條提示，不遮畫面）</option>
+                <option value="off" ${!state.settings.volumeAlertEnabled ? 'selected' : ''}>關閉（僅面板顯示，不彈窗）</option>
               </select>
             </div>
             ${needsRemoteApiBase() ? `
@@ -1066,12 +1212,14 @@ function mountShell() {
   });
   chartPanel.setColorMode(state.settings.colorMode);
   chartPanel.setOverlays(state.overlays);
+  chartPanel.setFontScale(state.settings.fontScale || 'xl');
 
   perfChart = new PerformanceChart({
     el: document.getElementById('chart-perf'),
     onCrosshair: pt => renderPerfReadout(pt),
   });
   perfChart.setColorMode(state.settings.colorMode);
+  perfChart.setFontScale(state.settings.fontScale || 'xl');
 
   bindGlobalEvents();
   updateAlertBadge();
@@ -1095,6 +1243,17 @@ function bindGlobalEvents() {
 
   document.querySelectorAll('[data-mob]').forEach(btn => {
     btn.addEventListener('click', () => switchMobileTab(btn.dataset.mob));
+  });
+
+  // Quick 1-tap font scale cycle (2x -> 1.5x -> 1x -> 2x)
+  document.getElementById('btn-font-scale')?.addEventListener('click', () => {
+    const order = ['xl', 'lg', 'normal'];
+    const cur = state.settings.fontScale || 'xl';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    applyFontScale(next);
+    store.saveSettings(state.settings);
+    const label = next === 'xl' ? '超大 2x' : next === 'lg' ? '放大 1.5x' : '標準 1x';
+    showToast('已切換字體大小', `目前模式：${label}`, 'info');
   });
 
   // Detail sub-tabs
@@ -1388,120 +1547,134 @@ function renderBrokersPanel() {
 
   el.innerHTML = `
     <div class="broker-wrap">
-      <!-- Period Selector + Refresh Bar -->
-      <div class="ob-toolbar">
-        <div class="ob-toolbar-group">
-          <span style="font-weight:700;font-size:15px">🏦 券商分點進出排行（Top 15）</span>
-          ${data?.dataDate ? `<span class="source-badge">分點資料日 ${escHtml(data.dataDate)}</span>` : ''}
-          ${sum ? `<span class="session-tag ${sum.majorNet >= 0 ? 'live' : 'night'}">${escHtml(sum.bias)}</span>` : ''}
-        </div>
-        <div class="ob-toolbar-group">
-          <div class="tf-group" id="broker-period-group">
-            ${BROKER_PERIODS.map(p => `<button type="button" class="tf-btn ${p.id === state.brokerPeriod ? 'active' : ''}" data-bperiod="${p.id}">${p.label}</button>`).join('')}
+      <!-- 大項 1: 主力分點動向總覽 -->
+      <div class="section-block cat-purple">
+        <div class="section-block-head">
+          <span class="section-block-title">🏦 券商分點主力動向（Top 15）</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ${data?.dataDate ? `<span class="source-badge">資料日 ${escHtml(data.dataDate)}</span>` : ''}
+            ${sum ? `<span class="session-tag ${sum.majorNet >= 0 ? 'live' : 'night'}">${escHtml(sum.bias)}</span>` : ''}
           </div>
-          <button type="button" class="btn-ghost" id="btn-reload-brokers">重新整理</button>
+        </div>
+        <div class="section-block-body">
+          <div class="ob-toolbar">
+            <div class="ob-toolbar-group">
+              <span class="sub-item-tag">統計區間</span>
+              <div class="tf-group" id="broker-period-group">
+                ${BROKER_PERIODS.map(p => `<button type="button" class="tf-btn ${p.id === state.brokerPeriod ? 'active' : ''}" data-bperiod="${p.id}">${p.label}</button>`).join('')}
+              </div>
+            </div>
+            <button type="button" class="btn-ghost" id="btn-reload-brokers">🔄 重新整理</button>
+          </div>
+
+          <div class="broker-live-strip">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span style="font-weight:700;color:var(--accent)">⚡ 盤中即時主力</span>
+              ${q?.session === 'REGULAR'
+                ? `<span class="session-tag live">台股盤中即時</span>`
+                : `<span class="session-tag">${escHtml(q?.sessionLabel || '收盤')}</span>`}
+              ${book
+                ? `<span class="mono">內外盤：<b class="text-${book.tapeTone}">${escHtml(book.tapeSide)}</b> · 五檔買賣比 <b>${book.bidAskRatio}x</b>（買 ${book.bidPct}% / 賣 ${book.askPct}%）</span>`
+                : `<span class="text-secondary">今日累計量 <b class="mono">${q ? fmtVol(q.volume) : '--'}</b> 張</span>`}
+            </div>
+            <span class="text-muted fs-xs">註：證交所官方分點於每日盤後約 17:00 公告，盤中上方同步提供即時五檔判讀</span>
+          </div>
+
+          ${sum ? `
+            <div class="ob-metrics-grid mono">
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">前 15 大主力淨買賣超（${escHtml(data.periodLabel)}）</div>
+                <div class="ob-metric-val text-${dirClass(sum.majorNet)}">${fmtLots(sum.majorNet)}</div>
+                <div class="ob-metric-sub">買超 ${sum.totalBuyNet.toLocaleString()} / 賣超 ${sum.totalSellNet.toLocaleString()} 張</div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">主力平均買超成本</div>
+                <div class="ob-metric-val">${sum.avgBuyCost != null ? fmtPrice(sum.avgBuyCost) : '--'}</div>
+                <div class="ob-metric-sub">
+                  ${sum.avgBuyCost && q?.price
+                    ? `現價相對成本 ${fmtSigned(((q.price - sum.avgBuyCost) / sum.avgBuyCost) * 100, '%')}`
+                    : 'Top 15 買超加權均價'}
+                </div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">主力平均賣超成本</div>
+                <div class="ob-metric-val">${sum.avgSellCost != null ? fmtPrice(sum.avgSellCost) : '--'}</div>
+                <div class="ob-metric-sub">Top 15 賣超加權均價</div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">外資分點進出家數</div>
+                <div class="ob-metric-val">
+                  <span class="text-up">買 ${sum.foreignBuyCount}</span>
+                  <span class="text-muted"> vs </span>
+                  <span class="text-down">賣 ${sum.foreignSellCount}</span>
+                </div>
+                <div class="ob-metric-sub">前 15 大外資券商家數</div>
+              </div>
+            </div>
+          ` : ''}
         </div>
       </div>
-
-      <!-- Intraday Live Main-Force Proxy Strip + Transparent Official Timing Info -->
-      <div class="broker-live-strip">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          <span style="font-weight:700;color:var(--accent)">⚡ 盤中即時主力動向</span>
-          ${q?.session === 'REGULAR'
-            ? `<span class="session-tag live">台股盤中即時</span>`
-            : `<span class="session-tag">${escHtml(q?.sessionLabel || '收盤')}</span>`}
-          ${book
-            ? `<span class="mono">內外盤：<b class="text-${book.tapeTone}">${escHtml(book.tapeSide)}</b> · 五檔買賣比 <b>${book.bidAskRatio}x</b>（買 ${book.bidPct}% / 賣 ${book.askPct}%）</span>`
-            : `<span class="text-secondary">今日累計量 <b class="mono">${q ? fmtVol(q.volume) : '--'}</b> 張</span>`}
-        </div>
-        <span class="text-muted" style="font-size:12px">註：證交所官方分點明細於每日盤後約 17:00 公告，盤中上方同步提供即時五檔/內外盤主力判讀</span>
-      </div>
-
-      ${sum ? `
-        <!-- Top 15 Major Force Summary KPIs -->
-        <div class="ob-metrics-grid mono">
-          <div class="ob-metric-card">
-            <div class="ob-metric-label">前 15 大主力淨買賣超（${escHtml(data.periodLabel)}）</div>
-            <div class="ob-metric-val text-${dirClass(sum.majorNet)}">${fmtLots(sum.majorNet)}</div>
-            <div class="ob-metric-sub">買超 ${sum.totalBuyNet.toLocaleString()} / 賣超 ${sum.totalSellNet.toLocaleString()} 張</div>
-          </div>
-          <div class="ob-metric-card">
-            <div class="ob-metric-label">主力平均買超成本</div>
-            <div class="ob-metric-val">${sum.avgBuyCost != null ? fmtPrice(sum.avgBuyCost) : '--'}</div>
-            <div class="ob-metric-sub">
-              ${sum.avgBuyCost && q?.price
-                ? `現價相對主力成本 ${fmtSigned(((q.price - sum.avgBuyCost) / sum.avgBuyCost) * 100, '%')}`
-                : 'Top 15 買超加權均價'}
-            </div>
-          </div>
-          <div class="ob-metric-card">
-            <div class="ob-metric-label">主力平均賣超成本</div>
-            <div class="ob-metric-val">${sum.avgSellCost != null ? fmtPrice(sum.avgSellCost) : '--'}</div>
-            <div class="ob-metric-sub">Top 15 賣超加權均價</div>
-          </div>
-          <div class="ob-metric-card">
-            <div class="ob-metric-label">外資分點進出家數</div>
-            <div class="ob-metric-val">
-              <span class="text-up">買 ${sum.foreignBuyCount}</span>
-              <span class="text-muted" style="font-size:14px"> vs </span>
-              <span class="text-down">賣 ${sum.foreignSellCount}</span>
-            </div>
-            <div class="ob-metric-sub">前 15 大中含外資券商家數</div>
-          </div>
-        </div>
-      ` : ''}
 
       ${inst ? `
-        <!-- Official TWSE Three Institutional Investors (三大法人買賣超) -->
-        <div>
-          <div class="section-subtitle">
-            🏛️ 三大法人買賣超（證交所官方 ${escHtml(inst.date)}）
+        <!-- 大項 2: 證交所三大法人買賣超 -->
+        <div class="section-block cat-blue">
+          <div class="section-block-head">
+            <span class="section-block-title">🏛️ 三大法人買賣超</span>
+            <span class="section-major-tag">官方 ${escHtml(inst.date)}</span>
           </div>
-          <div class="broker-inst-grid mono">
-            <div class="ob-metric-card">
-              <div class="ob-metric-label">外資及陸資</div>
-              <div class="ob-metric-val text-${dirClass(inst.foreignNet)}">${fmtLots(inst.foreignNet)}</div>
-            </div>
-            <div class="ob-metric-card">
-              <div class="ob-metric-label">投信</div>
-              <div class="ob-metric-val text-${dirClass(inst.trustNet)}">${fmtLots(inst.trustNet)}</div>
-            </div>
-            <div class="ob-metric-card">
-              <div class="ob-metric-label">自營商</div>
-              <div class="ob-metric-val text-${dirClass(inst.dealerNet)}">${fmtLots(inst.dealerNet)}</div>
-            </div>
-            <div class="ob-metric-card">
-              <div class="ob-metric-label">三大法人合計</div>
-              <div class="ob-metric-val text-${dirClass(inst.totalNet)}">${fmtLots(inst.totalNet)}</div>
+          <div class="section-block-body">
+            <div class="broker-inst-grid mono">
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">外資及陸資</div>
+                <div class="ob-metric-val text-${dirClass(inst.foreignNet)}">${fmtLots(inst.foreignNet)}</div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">投信</div>
+                <div class="ob-metric-val text-${dirClass(inst.trustNet)}">${fmtLots(inst.trustNet)}</div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">自營商</div>
+                <div class="ob-metric-val text-${dirClass(inst.dealerNet)}">${fmtLots(inst.dealerNet)}</div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">三大法人合計</div>
+                <div class="ob-metric-val text-${dirClass(inst.totalNet)}">${fmtLots(inst.totalNet)}</div>
+              </div>
             </div>
           </div>
         </div>
       ` : ''}
 
-      <!-- Side-by-Side Top 15 Buyers & Top 15 Sellers -->
-      ${data?.error && !buyers.length ? `
-        <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-          暫時無法讀取分點資料：${escHtml(data.error)}
+      <!-- 大項 3: 買超 / 賣超分點 TOP 15 明細 -->
+      <div class="section-block cat-green">
+        <div class="section-block-head">
+          <span class="section-block-title">📊 買超 / 賣超分點明細</span>
+          <span class="section-major-tag">分點排行</span>
         </div>
-      ` : `
-        <div class="broker-split">
-          <div class="broker-table-card">
-            <div class="broker-table-head">
-              <span class="text-up">🔺 買超分點 TOP ${buyers.length}</span>
-              <span class="mono text-up" style="font-size:13px">合計 +${(sum?.totalBuyNet || 0).toLocaleString()} 張</span>
-            </div>
-            ${renderBrokerList(buyers, 'buy')}
-          </div>
+        <div class="section-block-body">
+          ${data?.error && !buyers.length ? `
+            <div class="empty-state">暫時無法讀取分點資料：${escHtml(data.error)}</div>
+          ` : `
+            <div class="broker-split">
+              <div class="broker-table-card">
+                <div class="broker-table-head">
+                  <span class="text-up">🔺 買超分點 TOP ${buyers.length}</span>
+                  <span class="mono text-up">+${(sum?.totalBuyNet || 0).toLocaleString()} 張</span>
+                </div>
+                ${renderBrokerList(buyers, 'buy')}
+              </div>
 
-          <div class="broker-table-card">
-            <div class="broker-table-head">
-              <span class="text-down">🔻 賣超分點 TOP ${sellers.length}</span>
-              <span class="mono text-down" style="font-size:13px">合計 -${(sum?.totalSellNet || 0).toLocaleString()} 張</span>
+              <div class="broker-table-card">
+                <div class="broker-table-head">
+                  <span class="text-down">🔻 賣超分點 TOP ${sellers.length}</span>
+                  <span class="mono text-down">-${(sum?.totalSellNet || 0).toLocaleString()} 張</span>
+                </div>
+                ${renderBrokerList(sellers, 'sell')}
+              </div>
             </div>
-            ${renderBrokerList(sellers, 'sell')}
-          </div>
+          `}
         </div>
-      `}
+      </div>
     </div>
   `;
 
@@ -1685,126 +1858,145 @@ function renderOrderBookPanel() {
 
   el.innerHTML = `
     <div class="ob-wrap">
-      <!-- Volume Anomaly Alert Controls -->
-      <div class="ob-toolbar">
-        <div class="ob-toolbar-group">
-          <span style="font-weight:700;font-size:15px">⚡ 成交量異常即時監控</span>
+      <!-- 大項 1: 成交量監控設定與即時指標 -->
+      <div class="section-block cat-amber">
+        <div class="section-block-head">
+          <span class="section-block-title">⚡ 成交量異常即時監控</span>
           <span class="session-tag ${rep.level === 'normal' ? 'live' : 'night'}">
             ${rep.level === 'critical' ? '🚨 極端巨量警戒' : rep.level === 'warning' ? '⚡ 偵測到量能異常' : rep.level === 'info' ? '留意大單掛單' : '量能正常'}
           </span>
         </div>
-        <div class="ob-toolbar-group">
-          <button type="button" class="ctrl-btn ${state.settings.volumeAlertEnabled ? 'primary' : ''}" id="btn-vol-alert-toggle">
-            ${state.settings.volumeAlertEnabled ? '🔔 爆量警告：開啟' : '🔕 爆量警告：關閉'}
-          </button>
-          <label style="font-size:13px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">
-            爆量門檻
-            <select class="ctrl-select" id="select-vol-ratio" style="display:inline-block">
-              <option value="1.8" ${state.settings.volumeAlertRatio == 1.8 ? 'selected' : ''}>1.8x 均量</option>
-              <option value="2" ${state.settings.volumeAlertRatio == 2 ? 'selected' : ''}>2.0x 均量</option>
-              <option value="3" ${state.settings.volumeAlertRatio == 3 ? 'selected' : ''}>3.0x 均量</option>
-              <option value="5" ${state.settings.volumeAlertRatio == 5 ? 'selected' : ''}>5.0x 均量</option>
-            </select>
-          </label>
-        </div>
-      </div>
-
-      <!-- Volume KPI Cards -->
-      <div class="ob-metrics-grid mono">
-        <div class="ob-metric-card">
-          <div class="ob-metric-label">目前 K 棒量比 (vs 20均量)</div>
-          <div class="ob-metric-val ${ratioCls}">${rep.volRatio != null ? `${rep.volRatio}x` : '--'}</div>
-          <div class="ob-metric-sub">${rep.avgVol != null ? `均量 ${fmtVol(rep.avgVol)}` : '需等待 K 線資料'}</div>
-        </div>
-        <div class="ob-metric-card">
-          <div class="ob-metric-label">最新單筆 / 即時增量</div>
-          <div class="ob-metric-val">${q?.singleVol != null ? `${q.singleVol.toLocaleString()} ${unit}` : (rep.deltaVol > 0 ? `+${rep.deltaVol.toLocaleString()} ${unit}` : '--')}</div>
-          <div class="ob-metric-sub">最近一筆更新增量：+${(rep.deltaVol || 0).toLocaleString()}</div>
-        </div>
-        <div class="ob-metric-card">
-          <div class="ob-metric-label">今日累計成交量</div>
-          <div class="ob-metric-val">${q ? fmtVol(q.volume) : '--'}</div>
-          <div class="ob-metric-sub">單位：${escHtml(unit)}</div>
-        </div>
-        <div class="ob-metric-card">
-          <div class="ob-metric-label">五檔委買 / 委賣比</div>
-          <div class="ob-metric-val ${book ? (book.bidAskRatio >= 1.2 ? 'text-up' : book.bidAskRatio <= 0.8 ? 'text-down' : '') : ''}">
-            ${book ? `${book.bidAskRatio}x` : '--'}
-          </div>
-          <div class="ob-metric-sub">${book ? `買 ${book.bidPct}% / 賣 ${book.askPct}%` : '無五檔資料'}</div>
-        </div>
-      </div>
-
-      <!-- 5-Level Order Book -->
-      ${renderOrderBookCardHtml(q, book, false)}
-
-      <!-- Current Symbol Volume & Book Anomalies -->
-      <div>
-        <div class="section-subtitle">
-          🚨 本標的即時成交量與盤口異常分析
-          <span class="badge-count">${rep.anomalies.length}</span>
-        </div>
-        ${rep.anomalies.length ? `
-          <div class="event-cards-grid">
-            ${rep.anomalies.map(a => `
-              <div class="event-card ${a.tone}">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span class="impact-chip ${a.tone}">${escHtml(a.tag)}</span>
-                  <span class="mono text-muted" style="font-size:12px">${a.severity === 'critical' ? '極高警戒' : a.severity === 'warning' ? '異常警告' : '盤口提示'}</span>
-                </div>
-                <div style="font-size:15px;font-weight:700;line-height:1.45">${escHtml(a.title)}</div>
-                <div style="font-size:13px;color:var(--text-secondary)">${escHtml(a.detail)}</div>
-              </div>
-            `).join('')}
-          </div>
-        ` : `
-          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-            目前成交量與五檔掛單結構正常，無爆量或極端失衡異常（達 ${state.settings.volumeAlertRatio || 2}x 均量或單筆大單時將自動發出警告）。
-          </div>
-        `}
-      </div>
-
-      <!-- All Watchlist Volume Anomaly Log -->
-      <div>
-        <div class="section-subtitle">
-          📡 全自選股成交量異常警告紀錄
-          ${state.volumeLogs.length ? `<button type="button" class="btn-ghost" id="btn-clear-vol-logs" style="margin-left:auto">清除紀錄</button>` : ''}
-        </div>
-        ${state.volumeLogs.length ? `
-          <div class="ob-card">
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>時間</th>
-                    <th>標的</th>
-                    <th>異常類型</th>
-                    <th class="num-col">當時價格</th>
-                    <th>詳細說明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${state.volumeLogs.slice(0, 20).map(log => `
-                    <tr style="cursor:pointer" data-vol-jump="${escHtml(log.symbol)}">
-                      <td class="mono text-muted">${escHtml(log.time)}</td>
-                      <td>
-                        <div style="font-weight:700">${escHtml(log.name)}</div>
-                        <div class="mono text-muted" style="font-size:12px">${escHtml(log.symbol)}</div>
-                      </td>
-                      <td><span class="impact-chip ${log.tone || 'catalyst'}">${escHtml(log.tag)}</span></td>
-                      <td class="num-col mono">${log.price != null ? fmtPrice(log.price) : '--'}</td>
-                      <td style="white-space:normal;min-width:220px">${escHtml(log.title)}</td>
-                    </tr>
-                  `).join('')}
-                </tbody>
-              </table>
+        <div class="section-block-body">
+          <div class="ob-toolbar">
+            <div class="ob-toolbar-group">
+              <button type="button" class="ctrl-btn ${state.settings.volumeAlertEnabled ? 'primary' : ''}" id="btn-vol-alert-toggle">
+                ${state.settings.volumeAlertEnabled ? '🔔 推播警告：開啟' : '🔕 推播警告：關閉'}
+              </button>
+              <label class="text-secondary" style="display:flex;align-items:center;gap:8px">
+                爆量門檻
+                <select class="ctrl-select" id="select-vol-ratio" style="display:inline-block">
+                  <option value="1.8" ${state.settings.volumeAlertRatio == 1.8 ? 'selected' : ''}>1.8x 均量</option>
+                  <option value="2" ${state.settings.volumeAlertRatio == 2 ? 'selected' : ''}>2.0x 均量</option>
+                  <option value="3" ${state.settings.volumeAlertRatio == 3 ? 'selected' : ''}>3.0x 均量</option>
+                  <option value="5" ${state.settings.volumeAlertRatio == 5 ? 'selected' : ''}>5.0x 均量</option>
+                </select>
+              </label>
             </div>
           </div>
-        ` : `
-          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-            尚無爆量異常警告紀錄。盤中系統會持續自動監控所有自選股，一旦發現爆量、單筆大單或五檔極端失衡將立即跳出警告並記錄於此。
+
+          <div class="ob-metrics-grid mono">
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">目前 K 棒量比 (vs 20均量)</div>
+              <div class="ob-metric-val ${ratioCls}">${rep.volRatio != null ? `${rep.volRatio}x` : '--'}</div>
+              <div class="ob-metric-sub">${rep.avgVol != null ? `均量 ${fmtVol(rep.avgVol)}` : '等待 K 線資料'}</div>
+            </div>
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">最新單筆 / 即時增量</div>
+              <div class="ob-metric-val">${q?.singleVol != null ? `${q.singleVol.toLocaleString()} ${unit}` : (rep.deltaVol > 0 ? `+${rep.deltaVol.toLocaleString()} ${unit}` : '--')}</div>
+              <div class="ob-metric-sub">最近增量：+${(rep.deltaVol || 0).toLocaleString()}</div>
+            </div>
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">今日累計成交量</div>
+              <div class="ob-metric-val">${q ? fmtVol(q.volume) : '--'}</div>
+              <div class="ob-metric-sub">單位：${escHtml(unit)}</div>
+            </div>
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">五檔委買 / 委賣比</div>
+              <div class="ob-metric-val ${book ? (book.bidAskRatio >= 1.2 ? 'text-up' : book.bidAskRatio <= 0.8 ? 'text-down' : '') : ''}">
+                ${book ? `${book.bidAskRatio}x` : '--'}
+              </div>
+              <div class="ob-metric-sub">${book ? `買 ${book.bidPct}% / 賣 ${book.askPct}%` : '無五檔資料'}</div>
+            </div>
           </div>
-        `}
+        </div>
+      </div>
+
+      <!-- 大項 2: 最佳五檔委買委賣 -->
+      <div class="section-block cat-blue">
+        <div class="section-block-head">
+          <span class="section-block-title">📋 最佳五檔深度明細</span>
+          <span class="section-major-tag">盤口結構</span>
+        </div>
+        <div class="section-block-body">
+          ${renderOrderBookCardHtml(q, book, false)}
+        </div>
+      </div>
+
+      <!-- 大項 3: 本標的異常分析 & 全自選紀錄 -->
+      <div class="section-block cat-rose">
+        <div class="section-block-head">
+          <span class="section-block-title">🚨 量能異常分析與警示紀錄</span>
+          <span class="badge-count">${rep.anomalies.length}</span>
+        </div>
+        <div class="section-block-body">
+          <div>
+            <div class="sub-section-head">
+              <span class="sub-item-tag">小項</span>
+              <span>本標的即時成交量與盤口異常</span>
+            </div>
+            ${rep.anomalies.length ? `
+              <div class="event-cards-grid">
+                ${rep.anomalies.map(a => `
+                  <div class="event-card ${a.tone}">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                      <span class="impact-chip ${a.tone}">${escHtml(a.tag)}</span>
+                      <span class="mono text-muted fs-xs">${a.severity === 'critical' ? '極高警戒' : a.severity === 'warning' ? '異常警告' : '盤口提示'}</span>
+                    </div>
+                    <div class="card-title-md">${escHtml(a.title)}</div>
+                    <div class="card-desc-sm">${escHtml(a.detail)}</div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `
+              <div class="empty-state sub-empty">
+                目前成交量與五檔掛單結構正常，無爆量或極端失衡異常（達 ${state.settings.volumeAlertRatio || 2}x 均量時自動提示）。
+              </div>
+            `}
+          </div>
+
+          <div>
+            <div class="sub-section-head">
+              <span class="sub-item-tag">小項</span>
+              <span>全自選股爆量警示紀錄</span>
+              ${state.volumeLogs.length ? `<button type="button" class="btn-ghost" id="btn-clear-vol-logs" style="margin-left:auto">清除紀錄</button>` : ''}
+            </div>
+            ${state.volumeLogs.length ? `
+              <div class="ob-card">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>時間</th>
+                        <th>標的</th>
+                        <th>異常類型</th>
+                        <th class="num-col">當時價格</th>
+                        <th>詳細說明</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${state.volumeLogs.slice(0, 20).map(log => `
+                        <tr style="cursor:pointer" data-vol-jump="${escHtml(log.symbol)}">
+                          <td class="mono text-muted">${escHtml(log.time)}</td>
+                          <td>
+                            <div style="font-weight:700">${escHtml(log.name)}</div>
+                            <div class="mono text-muted fs-xs">${escHtml(log.symbol)}</div>
+                          </td>
+                          <td><span class="impact-chip ${log.tone || 'catalyst'}">${escHtml(log.tag)}</span></td>
+                          <td class="num-col mono">${log.price != null ? fmtPrice(log.price) : '--'}</td>
+                          <td style="white-space:normal;min-width:220px">${escHtml(log.title)}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ` : `
+              <div class="empty-state sub-empty">
+                尚無爆量異常紀錄。系統會持續監控自選股，發現爆量或五檔極端失衡時記錄於此。
+              </div>
+            `}
+          </div>
+        </div>
       </div>
     </div>
   `;
@@ -2266,11 +2458,12 @@ function renderWatchlist() {
 
   if (state.marketFilter === 'ALL') {
     const order = ['FUTURES', 'TW', 'ETF', 'US'];
+    const grpCat = { FUTURES: 'cat-amber', TW: 'cat-blue', ETF: 'cat-green', US: 'cat-purple' };
     let html = '';
     for (const grp of order) {
       const groupItems = filtered.filter(i => i.market === grp);
       if (!groupItems.length) continue;
-      html += `<div class="watch-group-header">${CATEGORY_GROUP_LABEL[grp]}（${groupItems.length}）</div>`;
+      html += `<div class="watch-group-header ${grpCat[grp]}"><span>${CATEGORY_GROUP_LABEL[grp]}</span><span class="watch-group-count">${groupItems.length} 檔</span></div>`;
       html += groupItems.map(renderWatchRowHtml).join('');
     }
     el.innerHTML = html;
@@ -2310,10 +2503,10 @@ function renderQuoteHero() {
     <div class="quote-identity">
       <div class="quote-title-row">
         <h1>${escHtml(name)}</h1>
-        <span class="mono text-secondary" style="font-size:13px">${escHtml(state.activeSymbol)}</span>
+        <span class="mono text-secondary fs-sm">${escHtml(state.activeSymbol)}</span>
         ${q?.contractName ? `<span class="source-badge">${escHtml(q.contractName)}</span>` : ''}
         ${q?.sessionLabel ? `<span class="session-tag ${sessClass}">${escHtml(q.sessionLabel)}</span>` : ''}
-        ${q?.updatedAtLabel ? `<span class="mono text-muted" style="font-size:12px">${escHtml(q.updatedAtLabel)}</span>` : ''}
+        ${q?.updatedAtLabel ? `<span class="mono text-muted fs-xs">${escHtml(q.updatedAtLabel)}</span>` : ''}
       </div>
       <div class="quote-price-row">
         <span class="quote-big-price mono text-${d}">${q ? fmtPrice(q.price) : '--'}</span>
@@ -2337,7 +2530,7 @@ function renderQuoteHero() {
         <span>低 <b class="text-down">${q ? fmtPrice(q.low) : '--'}</b></span>
         <span>量 <b>${q ? fmtVol(q.volume) : '--'}</b></span>
       </div>
-      <button type="button" class="btn-ghost" id="btn-toggle-stats" style="padding:4px 9px;font-size:12px">
+      <button type="button" class="btn-ghost" id="btn-toggle-stats">
         ${state.statsExpanded ? '收合 ▴' : '詳細 ▾'}
       </button>
     </div>
@@ -2471,50 +2664,67 @@ function renderAdvisorPanel() {
   const pct = Math.max(2, Math.min(98, ((sig.score + 100) / 200) * 100));
 
   el.innerHTML = `
-    <div class="advisor-grid">
-      <div class="advisor-summary-box">
-        <div class="rating-row">
-          <span class="rating-badge ${sig.tone}">${escHtml(sig.rating)}</span>
-          <span class="mono" style="font-size:24px;font-weight:700">${sig.score > 0 ? '+' : ''}${sig.score}</span>
+    <div class="advisor-wrap">
+      <div class="section-block cat-purple">
+        <div class="section-block-head">
+          <span class="section-block-title">🎯 多空綜合評分與關鍵價位</span>
+          <span class="section-major-tag">週期 ${escHtml(state.interval)}</span>
         </div>
-        <div class="score-bar-track" title="多空力道分數 -100 ~ +100">
-          <div class="score-bar-thumb" style="left:${pct}%"></div>
-        </div>
-        <p style="font-size:14px;color:var(--text-secondary);line-height:1.6">${escHtml(sig.summary)}</p>
-        ${sig.levels ? `
-          <div class="levels-grid mono">
-            <div class="level-cell">
-              <div class="level-label">參考支撐</div>
-              <div class="level-val text-down">${fmtPrice(sig.levels.support)}</div>
+        <div class="section-block-body">
+          <div class="advisor-summary-box">
+            <div class="rating-row">
+              <span class="rating-badge ${sig.tone}">${escHtml(sig.rating)}</span>
+              <span class="mono rating-score">${sig.score > 0 ? '+' : ''}${sig.score}</span>
             </div>
-            <div class="level-cell">
-              <div class="level-label">參考壓力</div>
-              <div class="level-val text-up">${fmtPrice(sig.levels.resistance)}</div>
+            <div class="score-bar-track" title="多空力道分數 -100 ~ +100">
+              <div class="score-bar-thumb" style="left:${pct}%"></div>
             </div>
-            <div class="level-cell">
-              <div class="level-label">ATR 停損</div>
-              <div class="level-val" style="color:var(--amber)">${fmtPrice(sig.levels.stopLoss)}</div>
-            </div>
+            <p class="advisor-summary-text">${escHtml(sig.summary)}</p>
+            ${sig.levels ? `
+              <div class="levels-grid mono">
+                <div class="level-cell">
+                  <div class="level-label">參考支撐</div>
+                  <div class="level-val text-down">${fmtPrice(sig.levels.support)}</div>
+                </div>
+                <div class="level-cell">
+                  <div class="level-label">參考壓力</div>
+                  <div class="level-val text-up">${fmtPrice(sig.levels.resistance)}</div>
+                </div>
+                <div class="level-cell">
+                  <div class="level-label">ATR 停損</div>
+                  <div class="level-val" style="color:var(--amber)">${fmtPrice(sig.levels.stopLoss)}</div>
+                </div>
+              </div>
+            ` : ''}
           </div>
-        ` : ''}
+        </div>
       </div>
 
-      <div class="factors-list">
-        ${sig.factors.map(f => {
-          const tagCls = f.status === '偏多' ? 'bull' : (f.status === '偏空' ? 'bear' : 'neutral');
-          return `
-            <div class="factor-card">
-              <div class="factor-top">
-                <span>${escHtml(f.name)}</span>
-                <span class="factor-tag ${tagCls}">${escHtml(f.status)} (${f.score > 0 ? '+' : ''}${f.score})</span>
-              </div>
-              <div class="factor-detail">${escHtml(f.detail)}</div>
-            </div>
-          `;
-        }).join('')}
+      <div class="section-block cat-blue">
+        <div class="section-block-head">
+          <span class="section-block-title">🧩 各項技術指標明細</span>
+          <span class="section-major-tag">共 ${sig.factors.length} 項因子</span>
+        </div>
+        <div class="section-block-body">
+          <div class="factors-list">
+            ${sig.factors.map(f => {
+              const tagCls = f.status === '偏多' ? 'bull' : (f.status === '偏空' ? 'bear' : 'neutral');
+              return `
+                <div class="factor-card">
+                  <div class="factor-top">
+                    <span>${escHtml(f.name)}</span>
+                    <span class="factor-tag ${tagCls}">${escHtml(f.status)} (${f.score > 0 ? '+' : ''}${f.score})</span>
+                  </div>
+                  <div class="factor-detail">${escHtml(f.detail)}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
       </div>
+
+      <div class="disclaimer">免責聲明：本建議由 MA、RSI、MACD、布林通道與量能公式即時運算（目前週期：${escHtml(state.interval)}），僅供技術分析參考，不構成任何投資買賣建議。</div>
     </div>
-    <div class="disclaimer">免責聲明：本建議由 MA、RSI、MACD、布林通道與量能公式即時運算（目前週期：${escHtml(state.interval)}），僅供技術分析參考，不構成任何投資買賣建議。</div>
   `;
 }
 
@@ -2534,57 +2744,63 @@ function renderEarningsPanel() {
 
   el.innerHTML = `
     <div class="news-section">
-      <div>
-        <div class="section-subtitle">
-          🎙️ 法說會核心重點分類整理
-          <button type="button" class="btn-ghost" id="btn-reload-earnings" style="margin-left:auto">重新整理法說</button>
+      <div class="section-block cat-green">
+        <div class="section-block-head">
+          <span class="section-block-title">🎙️ 法說會核心重點分類</span>
+          <button type="button" class="btn-ghost" id="btn-reload-earnings">🔄 重新整理</button>
         </div>
-
-        ${grouped.length ? `
-          <div class="earnings-topics-grid">
-            ${grouped.map(g => `
-              <div class="earnings-topic-card">
-                <div class="earnings-topic-head">
-                  <span>${g.icon} ${escHtml(g.label)}</span>
-                  <span class="badge-count">${g.items.length}</span>
+        <div class="section-block-body">
+          ${grouped.length ? `
+            <div class="earnings-topics-grid">
+              ${grouped.map(g => `
+                <div class="earnings-topic-card">
+                  <div class="earnings-topic-head">
+                    <span>${g.icon} ${escHtml(g.label)}</span>
+                    <span class="badge-count">${g.items.length}</span>
+                  </div>
+                  ${g.items.map(item => `
+                    <a class="earnings-bullet" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                      <div class="earnings-bullet-title">${escHtml(item.title)}</div>
+                      <div class="earnings-bullet-meta">
+                        <span>${escHtml(item.source)}</span>
+                        <span class="mono">${escHtml(fmtRelTime(item.timestamp))} · 原文 ↗</span>
+                      </div>
+                    </a>
+                  `).join('')}
                 </div>
-                ${g.items.map(item => `
-                  <a class="earnings-bullet" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
-                    <div class="earnings-bullet-title">${escHtml(item.title)}</div>
-                    <div class="earnings-bullet-meta">
-                      <span>${escHtml(item.source)}</span>
-                      <span class="mono">${escHtml(fmtRelTime(item.timestamp))} · 原文 ↗</span>
-                    </div>
-                  </a>
-                `).join('')}
-              </div>
-            `).join('')}
-          </div>
-        ` : `
-          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-            近期暫無此標的之法說會重點整理報導，可切換其他個股或點擊「重新整理法說」。
-          </div>
-        `}
+              `).join('')}
+            </div>
+          ` : `
+            <div class="empty-state sub-empty">
+              近期暫無此標的之法說會重點整理報導，可切換其他個股或點擊「重新整理」。
+            </div>
+          `}
+        </div>
       </div>
 
       ${briefings.length ? `
-        <div>
-          <div class="section-subtitle">📑 完整法說會 / 財報會議相關報導</div>
-          <div class="news-list">
-            ${briefings.map(item => `
-              <a class="news-item" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
-                <div style="flex:1;min-width:0">
-                  <div class="news-title">${escHtml(item.title)}</div>
-                  <div class="news-meta">
-                    <span class="session-tag">${item.topic.icon} ${escHtml(item.topic.label)}</span>
-                    ${item.sentiment ? `<span class="impact-chip ${item.sentiment.impact}">${escHtml(item.sentiment.tag)}</span>` : ''}
-                    <span>${escHtml(item.source)}</span>
-                    <span class="mono">${escHtml(fmtRelTime(item.timestamp))}</span>
+        <div class="section-block cat-blue">
+          <div class="section-block-head">
+            <span class="section-block-title">📑 完整法說會 / 財報會議報導</span>
+            <span class="section-major-tag">共 ${briefings.length} 篇</span>
+          </div>
+          <div class="section-block-body">
+            <div class="news-list">
+              ${briefings.map(item => `
+                <a class="news-item" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                  <div style="flex:1;min-width:0">
+                    <div class="news-title">${escHtml(item.title)}</div>
+                    <div class="news-meta">
+                      <span class="session-tag">${item.topic.icon} ${escHtml(item.topic.label)}</span>
+                      ${item.sentiment ? `<span class="impact-chip ${item.sentiment.impact}">${escHtml(item.sentiment.tag)}</span>` : ''}
+                      <span>${escHtml(item.source)}</span>
+                      <span class="mono">${escHtml(fmtRelTime(item.timestamp))}</span>
+                    </div>
                   </div>
-                </div>
-                <span class="news-link-btn">看整理 ↗</span>
-              </a>
-            `).join('')}
+                  <span class="news-link-btn">看整理 ↗</span>
+                </a>
+              `).join('')}
+            </div>
           </div>
         </div>
       ` : ''}
@@ -2612,71 +2828,75 @@ function renderNewsPanel() {
 
   el.innerHTML = `
     <div class="news-section">
-      <div>
-        <div class="section-subtitle">
-          ⚡ 影響股價重大事件告知
+      <div class="section-block cat-rose">
+        <div class="section-block-head">
+          <span class="section-block-title">⚡ 影響股價重大事件告知</span>
           <span class="badge-count">${marketEvents.length + newsEvents.length}</span>
         </div>
-        ${(marketEvents.length || newsEvents.length) ? `
-          <div class="event-cards-grid">
-            ${marketEvents.map(ev => `
-              <div class="event-card ${ev.impact}">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span class="impact-chip ${ev.impact}">${escHtml(ev.impactLabel)} · ${escHtml(ev.tag)}</span>
-                  <span class="mono text-muted" style="font-size:12px">即時盤面</span>
+        <div class="section-block-body">
+          ${(marketEvents.length || newsEvents.length) ? `
+            <div class="event-cards-grid">
+              ${marketEvents.map(ev => `
+                <div class="event-card ${ev.impact}">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <span class="impact-chip ${ev.impact}">${escHtml(ev.impactLabel)} · ${escHtml(ev.tag)}</span>
+                    <span class="mono text-muted fs-xs">即時盤面</span>
+                  </div>
+                  <div class="card-title-md">${escHtml(ev.title)}</div>
+                  <div class="card-desc-sm">${escHtml(ev.detail)}</div>
                 </div>
-                <div style="font-size:15px;font-weight:700;line-height:1.45">${escHtml(ev.title)}</div>
-                <div style="font-size:13px;color:var(--text-secondary)">${escHtml(ev.detail)}</div>
-              </div>
-            `).join('')}
+              `).join('')}
 
-            ${newsEvents.map(item => `
-              <a class="event-card ${item.event.impact}" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                  <span class="impact-chip ${item.event.impact}">${escHtml(item.event.impactLabel)} · ${escHtml(item.event.tag)}</span>
-                  <span class="mono text-muted" style="font-size:12px">${escHtml(fmtRelTime(item.timestamp))}</span>
-                </div>
-                <div style="font-size:15px;font-weight:700;line-height:1.45">${escHtml(item.title)}</div>
-                <div style="font-size:13px;color:var(--accent);display:flex;align-items:center;justify-content:space-between">
-                  <span class="text-muted">${escHtml(item.source)}</span>
-                  <span>閱讀來源 ↗</span>
-                </div>
-              </a>
-            `).join('')}
-          </div>
-        ` : `
-          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-            目前未偵測到急漲急跌、爆量或重大利多/利空新聞事件，盤勢相對平穩。
-          </div>
-        `}
+              ${newsEvents.map(item => `
+                <a class="event-card ${item.event.impact}" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <span class="impact-chip ${item.event.impact}">${escHtml(item.event.impactLabel)} · ${escHtml(item.event.tag)}</span>
+                    <span class="mono text-muted fs-xs">${escHtml(fmtRelTime(item.timestamp))}</span>
+                  </div>
+                  <div class="card-title-md">${escHtml(item.title)}</div>
+                  <div class="card-desc-sm" style="color:var(--accent);display:flex;align-items:center;justify-content:space-between">
+                    <span class="text-muted">${escHtml(item.source)}</span>
+                    <span>閱讀來源 ↗</span>
+                  </div>
+                </a>
+              `).join('')}
+            </div>
+          ` : `
+            <div class="empty-state sub-empty">
+              目前未偵測到急漲急跌、爆量或重大利多/利空新聞事件，盤勢相對平穩。
+            </div>
+          `}
+        </div>
       </div>
 
-      <div>
-        <div class="section-subtitle">
-          📰 最新相關新聞連結（點擊開啟原文）
-          <button type="button" class="btn-ghost" id="btn-reload-news" style="margin-left:auto">重新整理新聞</button>
+      <div class="section-block cat-green">
+        <div class="section-block-head">
+          <span class="section-block-title">📰 最新相關財經新聞</span>
+          <button type="button" class="btn-ghost" id="btn-reload-news">🔄 重新整理</button>
         </div>
-        ${allNews.length ? `
-          <div class="news-list">
-            ${allNews.map(item => `
-              <a class="news-item" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
-                <div style="flex:1;min-width:0">
-                  <div class="news-title">${escHtml(item.title)}</div>
-                  <div class="news-meta">
-                    ${item.event ? `<span class="impact-chip ${item.event.impact}">${escHtml(item.event.tag)}</span>` : ''}
-                    <span>${escHtml(item.source)}</span>
-                    <span class="mono">${escHtml(fmtRelTime(item.timestamp))}</span>
+        <div class="section-block-body">
+          ${allNews.length ? `
+            <div class="news-list">
+              ${allNews.map(item => `
+                <a class="news-item" href="${escHtml(item.link)}" target="_blank" rel="noopener noreferrer">
+                  <div style="flex:1;min-width:0">
+                    <div class="news-title">${escHtml(item.title)}</div>
+                    <div class="news-meta">
+                      ${item.event ? `<span class="impact-chip ${item.event.impact}">${escHtml(item.event.tag)}</span>` : ''}
+                      <span>${escHtml(item.source)}</span>
+                      <span class="mono">${escHtml(fmtRelTime(item.timestamp))}</span>
+                    </div>
                   </div>
-                </div>
-                <span class="news-link-btn">開啟新聞 ↗</span>
-              </a>
-            `).join('')}
-          </div>
-        ` : `
-          <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-            暫無相關新聞，請點擊「重新整理新聞」再試。
-          </div>
-        `}
+                  <span class="news-link-btn">開啟新聞 ↗</span>
+                </a>
+              `).join('')}
+            </div>
+          ` : `
+            <div class="empty-state sub-empty">
+              暫無相關新聞，請點擊「重新整理」再試。
+            </div>
+          `}
+        </div>
       </div>
     </div>
   `;
@@ -2694,9 +2914,9 @@ function mountAlertsView() {
 
   el.innerHTML = `
     <div class="two-col-view">
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">新增到價警示</div>
+      <div class="panel section-block cat-rose">
+        <div class="section-block-head">
+          <div class="section-block-title">🔔 新增到價警示</div>
           <button class="btn-ghost" id="btn-sound-toggle" type="button"></button>
         </div>
         <form class="form-body" id="alert-form">
@@ -2726,21 +2946,22 @@ function mountAlertsView() {
             <input class="form-input" id="alert-note" placeholder="例如：突破關鍵壓力、停利提醒" />
           </div>
           <button type="submit" class="btn-primary">建立監控警示</button>
-          <div id="alert-notif-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px"></div>
+          <div id="alert-notif-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;flex-wrap:wrap"></div>
         </form>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:18px">
-        <div class="panel">
-          <div class="panel-header">
-            <div class="panel-title">警示清單（監控中 <span id="alerts-active-count">0</span> 筆）</div>
+        <div class="panel section-block cat-amber">
+          <div class="section-block-head">
+            <div class="section-block-title">📋 監控中警示清單</div>
+            <span class="section-major-tag">監控中 <span id="alerts-active-count">0</span> 筆</span>
           </div>
           <div class="table-wrap" id="alerts-list-wrap"></div>
         </div>
 
-        <div class="panel">
-          <div class="panel-header">
-            <div class="panel-title">近期觸發紀錄</div>
+        <div class="panel section-block cat-purple">
+          <div class="section-block-head">
+            <div class="section-block-title">📜 近期觸發紀錄</div>
             <button class="btn-ghost" id="btn-clear-logs" type="button" style="display:none">清除紀錄</button>
           </div>
           <div id="alerts-logs-wrap"></div>
@@ -2929,12 +3150,20 @@ function mountPortfolioView() {
   const fx = Number(state.settings.usdTwd) || 32.5;
 
   el.innerHTML = `
-    <div class="kpi-grid" id="portfolio-kpis"></div>
+    <div class="section-block cat-green" style="margin-bottom:18px">
+      <div class="section-block-head">
+        <span class="section-block-title">💰 資產與損益總覽</span>
+        <span class="section-major-tag">即時換算</span>
+      </div>
+      <div class="section-block-body">
+        <div class="kpi-grid" id="portfolio-kpis" style="margin-bottom:0"></div>
+      </div>
+    </div>
 
     <div class="two-col-view">
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title" id="pf-form-title">新增持股 / 期貨部位</div>
+      <div class="panel section-block cat-blue">
+        <div class="section-block-head">
+          <div class="section-block-title" id="pf-form-title">➕ 新增持股 / 期貨部位</div>
           <button type="button" class="btn-ghost" id="btn-pf-cancel-edit" style="display:none">取消編輯</button>
         </div>
         <form class="form-body" id="portfolio-form">
@@ -2966,12 +3195,12 @@ function mountPortfolioView() {
             <input class="form-input mono" id="pf-cost" type="number" step="any" min="0.0001" inputmode="decimal" placeholder="例如 1050" required />
           </div>
           <button type="submit" class="btn-primary" id="btn-pf-submit">加入持股部位</button>
-          <div style="border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <label style="font-size:13px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">
+          <div style="border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <label class="text-secondary fs-sm" style="display:flex;align-items:center;gap:8px">
               USD/TWD 匯率
-              <input id="input-fx" class="form-input mono" type="number" step="0.05" value="${fx}" style="width:82px;padding:6px 8px" />
+              <input id="input-fx" class="form-input mono" type="number" step="0.05" value="${fx}" style="width:96px;padding:8px 10px" />
             </label>
-            <div style="display:flex;gap:8px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" class="btn-ghost" id="btn-export-backup">匯出備份</button>
               <label class="btn-ghost" style="cursor:pointer">
                 匯入備份
@@ -2982,9 +3211,10 @@ function mountPortfolioView() {
         </form>
       </div>
 
-      <div class="panel">
-        <div class="panel-header">
-          <div class="panel-title">持股損益明細</div>
+      <div class="panel section-block cat-purple">
+        <div class="section-block-head">
+          <div class="section-block-title">📑 持股損益明細</div>
+          <span class="section-major-tag">部位列表</span>
         </div>
         <div class="table-wrap" id="portfolio-table-wrap"></div>
       </div>
@@ -3119,6 +3349,7 @@ function mountPortfolioView() {
       state.portfolio = store.getPortfolio();
       state.settings = store.getSettings();
       document.documentElement.dataset.colorMode = state.settings.colorMode;
+      applyFontScale(state.settings.fontScale || 'xl');
       showToast('匯入成功', '自選股、警示、持股與看盤設定已還原', 'info');
       renderWatchlist();
       updatePortfolioData();
@@ -3289,12 +3520,14 @@ function bindNativeServerModal() {
   const openBtn = document.getElementById('btn-open-settings');
   const closeBtn = document.getElementById('btn-close-api');
   const form = document.getElementById('api-base-form');
+  const fontSel = document.getElementById('set-font-scale');
   const colorSel = document.getElementById('set-color-mode');
   const refreshSel = document.getElementById('set-refresh-sec');
   const volSel = document.getElementById('set-vol-alert');
   const input = document.getElementById('input-api-base');
 
   const open = () => {
+    if (fontSel) fontSel.value = state.settings.fontScale || 'xl';
     if (colorSel) colorSel.value = state.settings.colorMode;
     if (refreshSel) refreshSel.value = String(state.settings.refreshSec);
     if (volSel) volSel.value = state.settings.volumeAlertEnabled ? 'on' : 'off';
@@ -3311,6 +3544,10 @@ function bindNativeServerModal() {
 
   form?.addEventListener('submit', e => {
     e.preventDefault();
+
+    if (fontSel) {
+      applyFontScale(fontSel.value);
+    }
 
     if (colorSel) {
       state.settings.colorMode = colorSel.value === 'us' ? 'us' : 'tw';

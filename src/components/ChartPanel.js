@@ -52,9 +52,9 @@ export class ChartPanel {
       height,
       layout: {
         background: { color: '#0F141E' },
-        textColor: '#8B99B0',
+        textColor: '#94A3B8',
         fontFamily: "'JetBrains Mono', 'Inter', monospace",
-        fontSize: 11,
+        fontSize: 15,
       },
       grid: {
         vertLines: { color: 'rgba(148, 163, 184, 0.06)' },
@@ -277,6 +277,13 @@ export class ChartPanel {
     if (this.bars.length && this.indicators) {
       this._renderSeriesData();
     }
+  }
+
+  setFontScale(scale) {
+    const px = scale === 'xl' ? 16 : scale === 'lg' ? 14 : 12;
+    this.mainChart?.applyOptions({ layout: { fontSize: px } });
+    this.rsiChart?.applyOptions({ layout: { fontSize: Math.max(11, px - 1) } });
+    this.macdChart?.applyOptions({ layout: { fontSize: Math.max(11, px - 1) } });
   }
 
   setOverlays(next) {

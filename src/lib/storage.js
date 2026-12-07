@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS = {
   usdTwd: 32.5,
   volumeAlertEnabled: true,
   volumeAlertRatio: 2.0,
+  fontScale: 'xl', // 'normal' | 'lg' | 'xl' (default 2x ultra-legible mode)
 };
 
 export const DEFAULT_WORKSPACE = {

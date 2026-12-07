@@ -50,7 +50,7 @@ export class PerformanceChart {
         background: { color: '#0F141E' },
         textColor: '#94A3B8',
         fontFamily: "'JetBrains Mono', 'Inter', monospace",
-        fontSize: 12,
+        fontSize: 15,
       },
       grid: {
         vertLines: { color: 'rgba(148, 163, 184, 0.07)' },
@@ -136,6 +136,11 @@ export class PerformanceChart {
       width: w,
       height: window.innerWidth < 768 ? 300 : 380,
     });
+  }
+
+  setFontScale(scale) {
+    const px = scale === 'xl' ? 16 : scale === 'lg' ? 14 : 12;
+    this.chart?.applyOptions({ layout: { fontSize: px } });
   }
 
   setColorMode(mode) {
