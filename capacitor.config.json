@@ -4,6 +4,7 @@
   "webDir": "dist",
   "backgroundColor": "#0B0E14",
   "server": {
+    "url": "https://pulsetrade-three.vercel.app",
     "androidScheme": "https"
   },
   "android": {

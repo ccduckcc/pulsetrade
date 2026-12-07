@@ -130,7 +130,12 @@ function isNativeApp() {
   return typeof window !== 'undefined' && !!window.Capacitor?.isNativePlatform?.();
 }
 
+function needsRemoteApiBase() {
+  return isNativeApp() && window.location.hostname === 'localhost';
+}
+
 function getApiBase() {
+  if (!needsRemoteApiBase()) return '';
   try {
     const saved = (localStorage.getItem(API_BASE_KEY) || '').trim();
     if (saved) return saved.replace(/\/+$/, '');
@@ -151,7 +156,7 @@ function saveApiBase(url) {
   }
 }
 
-// Always-fresh fetch helper (supports both Web relative /api and Android APK remote Vercel API)
+// Always-fresh fetch helper (supports both live online URL and bundled APK fallback)
 async function fetchLiveJson(url) {
   const base = url.startsWith('/api/') ? getApiBase() : '';
   const fullUrl = `${base}${url}`;
@@ -1040,7 +1045,7 @@ function mountShell() {
                 <option value="off" ${!state.settings.volumeAlertEnabled ? 'selected' : ''}>關閉（僅面板顯示不彈窗）</option>
               </select>
             </div>
-            ${isNativeApp() ? `
+            ${needsRemoteApiBase() ? `
               <div class="form-row">
                 <label class="form-label" for="input-api-base">Vercel 行情伺服器網址（Android App 連線用）</label>
                 <input class="form-input mono" id="input-api-base" type="url" placeholder="https://pulsetrade-three.vercel.app" value="${escHtml(getApiBase())}" required />
@@ -3272,8 +3277,8 @@ function updatePortfolioData() {
   }
 }
 
-// Register PWA Service Worker (web only; Capacitor APK bundles assets locally)
-if ('serviceWorker' in navigator && !isNativeApp()) {
+// Register PWA Service Worker when running on https web / live OTA server
+if ('serviceWorker' in navigator && !needsRemoteApiBase()) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
@@ -3356,7 +3361,7 @@ function bindNativeServerModal() {
     }
   });
 
-  if (isNativeApp() && !getApiBase()) {
+  if (needsRemoteApiBase() && !getApiBase()) {
     open();
   }
 }
@@ -3364,7 +3369,7 @@ function bindNativeServerModal() {
 // Bootstrap (restoring all saved workspace state!)
 mountShell();
 bindNativeServerModal();
-if (!isNativeApp() || getApiBase()) {
+if (!needsRemoteApiBase() || getApiBase()) {
   fetchQuotes();
   fetchHistory(state.activeSymbol, state.interval);
   fetchPerformance(state.activeSymbol);
