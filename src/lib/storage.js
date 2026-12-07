@@ -48,11 +48,12 @@ export const DEFAULT_SETTINGS = {
 
 export const DEFAULT_WORKSPACE = {
   view: 'terminal',        // 'terminal' | 'alerts' | 'portfolio'
-  detailTab: 'chart',      // 'chart' | 'orderbook' | 'perf' | 'advisor' | 'earnings' | 'news'
+  detailTab: 'chart',      // 'chart' | 'orderbook' | 'brokers' | 'perf' | 'advisor' | 'earnings' | 'news'
   mobileTab: 'chart',      // 'chart' | 'watchlist' | 'alerts' | 'portfolio'
   activeSymbol: 'TXF:NIGHT',
   interval: '1m',
   perfRange: '1d',         // '1d' | '5d' | '10d' | '30d'
+  brokerPeriod: '1',       // '1' (1d) | '2' (5d) | '3' (10d) | '4' (20d)
   showInlineOrderBook: false,
   symbolIntervals: {},     // remembers last-used timeframe per symbol
   marketFilter: 'ALL',
@@ -143,6 +144,7 @@ export const store = {
       activeSymbol: ws.activeSymbol,
       interval: ws.interval,
       perfRange: ws.perfRange || '1d',
+      brokerPeriod: ws.brokerPeriod || '1',
       showInlineOrderBook: !!ws.showInlineOrderBook,
       symbolIntervals: ws.symbolIntervals || {},
       marketFilter: ws.marketFilter,

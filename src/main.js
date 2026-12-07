@@ -59,16 +59,24 @@ const FUTURES_MULTIPLIER = {
   'EXF:DAY': 4000,
 };
 
+const BROKER_PERIODS = [
+  { id: '1', label: '近 1 日' },
+  { id: '2', label: '近 5 日' },
+  { id: '3', label: '近 10 日' },
+  { id: '4', label: '近 20 日' },
+];
+
 // Restore saved workspace & settings across reloads / app updates
 const savedWorkspace = store.getWorkspace();
 
 const state = {
   view: savedWorkspace.view || 'terminal',
-  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'orderbook' | 'perf' | 'advisor' | 'earnings' | 'news'
+  detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'orderbook' | 'brokers' | 'perf' | 'advisor' | 'earnings' | 'news'
   mobileTab: savedWorkspace.mobileTab || 'chart',
   activeSymbol: savedWorkspace.activeSymbol || 'TXF:NIGHT',
   interval: savedWorkspace.interval || '1m',
   perfRange: savedWorkspace.perfRange || '1d',
+  brokerPeriod: savedWorkspace.brokerPeriod || '1',
   showInlineOrderBook: !!savedWorkspace.showInlineOrderBook,
   symbolIntervals: savedWorkspace.symbolIntervals || {},
   marketFilter: savedWorkspace.marketFilter || 'ALL',
@@ -92,11 +100,13 @@ const state = {
   newsData: null,
   earningsData: null,
   perfData: null,
+  brokerData: null,
   loadingQuotes: false,
   loadingChart: false,
   loadingNews: false,
   loadingEarnings: false,
   loadingPerf: false,
+  loadingBrokers: false,
   lastUpdated: null,
   deferredInstallPrompt: null,
   editingPortfolioId: null,
@@ -427,6 +437,7 @@ async function fetchQuotes() {
     // Non-destructive updates: NEVER re-create form inputs while user is typing!
     syncLiveQuoteIntoPerf();
     if (state.view === 'terminal' && state.detailTab === 'orderbook') renderOrderBookPanel();
+    if (state.view === 'terminal' && state.detailTab === 'brokers') renderBrokersPanel();
     if (state.view === 'alerts' && alertsViewMounted) updateAlertsData();
     if (state.view === 'portfolio' && portfolioViewMounted) updatePortfolioData();
     if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel();
@@ -599,6 +610,29 @@ async function fetchPerformance(symbol = state.activeSymbol, silent = false) {
   } finally {
     state.loadingPerf = false;
     renderPerfPanel();
+  }
+}
+
+async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPeriod) {
+  state.loadingBrokers = true;
+  state.brokerData = null;
+  if (state.detailTab === 'brokers') renderBrokersPanel();
+
+  try {
+    const data = await fetchLiveJson(
+      `/api/brokers?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`
+    );
+    if (symbol !== state.activeSymbol || period !== state.brokerPeriod) return;
+    state.brokerData = data;
+  } catch (err) {
+    console.warn('fetchBrokers error:', err);
+    if (symbol === state.activeSymbol) {
+      state.brokerData = { symbol, supported: true, error: err.message, buyers: [], sellers: [] };
+    }
+  } finally {
+    state.loadingBrokers = false;
+    renderDetailTabBadges();
+    if (state.detailTab === 'brokers') renderBrokersPanel();
   }
 }
 
@@ -817,6 +851,7 @@ function mountShell() {
               <div class="detail-tabs" id="detail-tabs">
                 <button class="detail-tab ${state.detailTab === 'chart' ? 'active' : ''}" data-dtab="chart">📈 K 線圖表</button>
                 <button class="detail-tab ${state.detailTab === 'orderbook' ? 'active' : ''}" data-dtab="orderbook">📋 五檔與量能 <span class="badge-count" id="badge-orderbook">正常</span></button>
+                <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏦 分點籌碼 <span class="badge-count" id="badge-brokers">--</span></button>
                 <button class="detail-tab ${state.detailTab === 'perf' ? 'active' : ''}" data-dtab="perf">📊 漲幅走勢</button>
                 <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 買賣建議 <span class="badge-count" id="badge-advisor">--</span></button>
                 <button class="detail-tab ${state.detailTab === 'earnings' ? 'active' : ''}" data-dtab="earnings">🎙️ 法說會重點 <span class="badge-count" id="badge-earnings">0</span></button>
@@ -860,6 +895,9 @@ function mountShell() {
 
               <!-- Sub-Tab 2: 5-Level Order Book & Volume Anomaly Monitor -->
               <div id="dtab-orderbook" style="display:none"></div>
+
+              <!-- Sub-Tab 3: Broker-Branch Buy/Sell Flow (券商分點進出) -->
+              <div id="dtab-brokers" style="display:none"></div>
 
               <!-- Sub-Tab 3: Multi-Period Percentage Return Chart (當日 / 5日 / 10日 / 30日) -->
               <div id="dtab-perf" style="display:none">
@@ -1001,9 +1039,10 @@ function bindGlobalEvents() {
     fetchQuotes();
     fetchHistory();
     fetchPerformance();
+    fetchBrokers();
     fetchNews();
     fetchEarnings();
-    showToast('已更新', '正在同步最新即時報價、K 線、漲幅走勢、法說會與新聞', 'info');
+    showToast('已更新', '正在同步最新即時報價、五檔、分點籌碼、K 線與新聞', 'info');
   });
 
   // Auto-refresh immediately when returning to the PWA from background
@@ -1167,6 +1206,7 @@ function switchDetailTab(tab, save = true) {
   );
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
   document.getElementById('dtab-orderbook').style.display = tab === 'orderbook' ? '' : 'none';
+  document.getElementById('dtab-brokers').style.display = tab === 'brokers' ? '' : 'none';
   document.getElementById('dtab-perf').style.display = tab === 'perf' ? '' : 'none';
   document.getElementById('dtab-advisor').style.display = tab === 'advisor' ? '' : 'none';
   document.getElementById('dtab-earnings').style.display = tab === 'earnings' ? '' : 'none';
@@ -1177,6 +1217,8 @@ function switchDetailTab(tab, save = true) {
     setTimeout(() => chartPanel?.resize(), 20);
   } else if (tab === 'orderbook') {
     renderOrderBookPanel();
+  } else if (tab === 'brokers') {
+    renderBrokersPanel();
   } else if (tab === 'perf') {
     renderPerfPanel();
     setTimeout(() => perfChart?.resize(), 20);
@@ -1187,6 +1229,205 @@ function switchDetailTab(tab, save = true) {
   } else if (tab === 'news') {
     renderNewsPanel();
   }
+}
+
+function renderBrokersPanel() {
+  const el = document.getElementById('dtab-brokers');
+  if (!el) return;
+
+  const q = state.quotes[state.activeSymbol];
+  const rep = state.activeVolumeReport;
+  const book = rep?.book;
+  const data = state.brokerData;
+
+  if (state.loadingBrokers && !data) {
+    el.innerHTML = `<div class="empty-state">正在即時讀取券商分點買賣超排行與三大法人籌碼...</div>`;
+    return;
+  }
+
+  if (data && data.supported === false) {
+    el.innerHTML = `
+      <div class="broker-wrap">
+        <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
+          <div style="font-size:16px;font-weight:700;color:var(--text-primary);margin-bottom:8px">🏦 券商分點僅支援台灣上市櫃個股與 ETF</div>
+          <div>${escHtml(data.reason)}</div>
+          <div style="margin-top:16px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+            <button type="button" class="btn-primary" id="btn-broker-demo-2330">查看台積電 (2330.TW) 分點籌碼</button>
+            <button type="button" class="btn-ghost" id="btn-broker-to-ob">切換至五檔與量能監控</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-broker-demo-2330')?.addEventListener('click', () => selectSymbol('2330.TW'));
+    document.getElementById('btn-broker-to-ob')?.addEventListener('click', () => switchDetailTab('orderbook'));
+    return;
+  }
+
+  const sum = data?.summary;
+  const inst = data?.institutional;
+  const buyers = data?.buyers || [];
+  const sellers = data?.sellers || [];
+
+  const fmtLots = v => {
+    if (v === null || v === undefined) return '--';
+    const sign = v > 0 ? '+' : '';
+    return `${sign}${Number(v).toLocaleString()} 張`;
+  };
+
+  const renderBrokerList = (list, side) => {
+    if (!list.length) {
+      return `<div class="empty-state">暫無分點明細資料</div>`;
+    }
+    return list.map(item => `
+      <div class="broker-row ${side}">
+        <div class="broker-row-bg" style="width:${item.barPct}%"></div>
+        <span class="broker-rank mono">${item.rank}</span>
+        <div style="min-width:0">
+          <div class="broker-name-line">
+            <span>${escHtml(item.broker)}</span>
+            ${item.tag ? `<span class="broker-tag ${item.tag.cls}">${escHtml(item.tag.label)}</span>` : ''}
+          </div>
+          <div class="broker-detail-line mono">
+            買 ${item.buy.toLocaleString()} / 賣 ${item.sell.toLocaleString()} 張${item.ratio ? ` · 佔比 ${escHtml(item.ratio)}` : ''}
+          </div>
+        </div>
+        <div class="mono ${side === 'buy' ? 'text-up' : 'text-down'}" style="font-size:15px;font-weight:700;text-align:right">
+          ${side === 'buy' ? '+' : '-'}${item.net.toLocaleString()} 張
+        </div>
+      </div>
+    `).join('');
+  };
+
+  el.innerHTML = `
+    <div class="broker-wrap">
+      <!-- Period Selector + Refresh Bar -->
+      <div class="ob-toolbar">
+        <div class="ob-toolbar-group">
+          <span style="font-weight:700;font-size:15px">🏦 券商分點進出排行（Top 15）</span>
+          ${data?.dataDate ? `<span class="source-badge">分點資料日 ${escHtml(data.dataDate)}</span>` : ''}
+          ${sum ? `<span class="session-tag ${sum.majorNet >= 0 ? 'live' : 'night'}">${escHtml(sum.bias)}</span>` : ''}
+        </div>
+        <div class="ob-toolbar-group">
+          <div class="tf-group" id="broker-period-group">
+            ${BROKER_PERIODS.map(p => `<button type="button" class="tf-btn ${p.id === state.brokerPeriod ? 'active' : ''}" data-bperiod="${p.id}">${p.label}</button>`).join('')}
+          </div>
+          <button type="button" class="btn-ghost" id="btn-reload-brokers">重新整理</button>
+        </div>
+      </div>
+
+      <!-- Intraday Live Main-Force Proxy Strip + Transparent Official Timing Info -->
+      <div class="broker-live-strip">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span style="font-weight:700;color:var(--accent)">⚡ 盤中即時主力動向</span>
+          ${q?.session === 'REGULAR'
+            ? `<span class="session-tag live">台股盤中即時</span>`
+            : `<span class="session-tag">${escHtml(q?.sessionLabel || '收盤')}</span>`}
+          ${book
+            ? `<span class="mono">內外盤：<b class="text-${book.tapeTone}">${escHtml(book.tapeSide)}</b> · 五檔買賣比 <b>${book.bidAskRatio}x</b>（買 ${book.bidPct}% / 賣 ${book.askPct}%）</span>`
+            : `<span class="text-secondary">今日累計量 <b class="mono">${q ? fmtVol(q.volume) : '--'}</b> 張</span>`}
+        </div>
+        <span class="text-muted" style="font-size:12px">註：證交所官方分點明細於每日盤後約 17:00 公告，盤中上方同步提供即時五檔/內外盤主力判讀</span>
+      </div>
+
+      ${sum ? `
+        <!-- Top 15 Major Force Summary KPIs -->
+        <div class="ob-metrics-grid mono">
+          <div class="ob-metric-card">
+            <div class="ob-metric-label">前 15 大主力淨買賣超（${escHtml(data.periodLabel)}）</div>
+            <div class="ob-metric-val text-${dirClass(sum.majorNet)}">${fmtLots(sum.majorNet)}</div>
+            <div class="ob-metric-sub">買超 ${sum.totalBuyNet.toLocaleString()} / 賣超 ${sum.totalSellNet.toLocaleString()} 張</div>
+          </div>
+          <div class="ob-metric-card">
+            <div class="ob-metric-label">主力平均買超成本</div>
+            <div class="ob-metric-val">${sum.avgBuyCost != null ? fmtPrice(sum.avgBuyCost) : '--'}</div>
+            <div class="ob-metric-sub">
+              ${sum.avgBuyCost && q?.price
+                ? `現價相對主力成本 ${fmtSigned(((q.price - sum.avgBuyCost) / sum.avgBuyCost) * 100, '%')}`
+                : 'Top 15 買超加權均價'}
+            </div>
+          </div>
+          <div class="ob-metric-card">
+            <div class="ob-metric-label">主力平均賣超成本</div>
+            <div class="ob-metric-val">${sum.avgSellCost != null ? fmtPrice(sum.avgSellCost) : '--'}</div>
+            <div class="ob-metric-sub">Top 15 賣超加權均價</div>
+          </div>
+          <div class="ob-metric-card">
+            <div class="ob-metric-label">外資分點進出家數</div>
+            <div class="ob-metric-val">
+              <span class="text-up">買 ${sum.foreignBuyCount}</span>
+              <span class="text-muted" style="font-size:14px"> vs </span>
+              <span class="text-down">賣 ${sum.foreignSellCount}</span>
+            </div>
+            <div class="ob-metric-sub">前 15 大中含外資券商家數</div>
+          </div>
+        </div>
+      ` : ''}
+
+      ${inst ? `
+        <!-- Official TWSE Three Institutional Investors (三大法人買賣超) -->
+        <div>
+          <div class="section-subtitle">
+            🏛️ 三大法人買賣超（證交所官方 ${escHtml(inst.date)}）
+          </div>
+          <div class="broker-inst-grid mono">
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">外資及陸資</div>
+              <div class="ob-metric-val text-${dirClass(inst.foreignNet)}">${fmtLots(inst.foreignNet)}</div>
+            </div>
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">投信</div>
+              <div class="ob-metric-val text-${dirClass(inst.trustNet)}">${fmtLots(inst.trustNet)}</div>
+            </div>
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">自營商</div>
+              <div class="ob-metric-val text-${dirClass(inst.dealerNet)}">${fmtLots(inst.dealerNet)}</div>
+            </div>
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">三大法人合計</div>
+              <div class="ob-metric-val text-${dirClass(inst.totalNet)}">${fmtLots(inst.totalNet)}</div>
+            </div>
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- Side-by-Side Top 15 Buyers & Top 15 Sellers -->
+      ${data?.error && !buyers.length ? `
+        <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
+          暫時無法讀取分點資料：${escHtml(data.error)}
+        </div>
+      ` : `
+        <div class="broker-split">
+          <div class="broker-table-card">
+            <div class="broker-table-head">
+              <span class="text-up">🔺 買超分點 TOP ${buyers.length}</span>
+              <span class="mono text-up" style="font-size:13px">合計 +${(sum?.totalBuyNet || 0).toLocaleString()} 張</span>
+            </div>
+            ${renderBrokerList(buyers, 'buy')}
+          </div>
+
+          <div class="broker-table-card">
+            <div class="broker-table-head">
+              <span class="text-down">🔻 賣超分點 TOP ${sellers.length}</span>
+              <span class="mono text-down" style="font-size:13px">合計 -${(sum?.totalSellNet || 0).toLocaleString()} 張</span>
+            </div>
+            ${renderBrokerList(sellers, 'sell')}
+          </div>
+        </div>
+      `}
+    </div>
+  `;
+
+  el.querySelectorAll('[data-bperiod]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.brokerPeriod = btn.dataset.bperiod;
+      persistWorkspace();
+      fetchBrokers(state.activeSymbol, state.brokerPeriod);
+    });
+  });
+
+  document.getElementById('btn-reload-brokers')?.addEventListener('click', () => {
+    fetchBrokers(state.activeSymbol, state.brokerPeriod);
+  });
 }
 
 function renderOrderBookCardHtml(quote, book, compact = false) {
@@ -1764,6 +2005,7 @@ function selectSymbol(symbol, meta) {
   renderQuoteHero();
   fetchHistory(symbol, state.interval);
   fetchPerformance(symbol);
+  fetchBrokers(symbol, state.brokerPeriod);
   fetchNews(symbol);
   fetchEarnings(symbol);
   fetchQuotes();
@@ -1791,6 +2033,11 @@ function renderDetailTabBadges() {
     const rep = state.activeVolumeReport;
     const warnCount = (rep?.anomalies || []).filter(a => a.severity === 'critical' || a.severity === 'warning').length;
     obBadge.textContent = warnCount > 0 ? `⚡${warnCount}` : (rep?.volRatio ? `${rep.volRatio}x` : '正常');
+  }
+  const brkBadge = document.getElementById('badge-brokers');
+  if (brkBadge) {
+    const net = state.brokerData?.summary?.majorNet;
+    brkBadge.textContent = net != null ? `${net > 0 ? '+' : ''}${net.toLocaleString()}` : '--';
   }
   const advBadge = document.getElementById('badge-advisor');
   if (advBadge) {
@@ -2949,6 +3196,7 @@ mountShell();
 fetchQuotes();
 fetchHistory(state.activeSymbol, state.interval);
 fetchPerformance(state.activeSymbol);
+fetchBrokers(state.activeSymbol, state.brokerPeriod);
 fetchNews(state.activeSymbol);
 fetchEarnings(state.activeSymbol);
 restartPolling();

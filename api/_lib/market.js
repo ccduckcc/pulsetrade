@@ -1380,11 +1380,251 @@ export async function getPerformanceSeries(symbol) {
       '30d': p30d,
     },
     referenceNote: isTaifex
-      ? '當日為期交所即時逐分走勢；5日 / 10日 / 30日以台灣加權指數 (^TWII) 作為區間漲幅參考'
+      ? '當日為期交所即時逐分走勢；5日 / 10日 / 30日以台灣加權指數 (^TWII) 作為區間參考'
       : '',
     timestamp: Date.now(),
   };
 }
+
+// 7. Taiwan Broker-Branch Buy/Sell Flow (券商分點進出排行 + 主力平均成本 + 三大法人)
+const BROKER_HOSTS = [
+  'fubon-ebrokerdj.fbs.com.tw',
+  'djinfo.cathaysec.com.tw',
+  'kgieworld.moneydj.com',
+  'justdata.yuanta.com.tw',
+];
+
+const BROKER_PERIOD_LABEL = {
+  '1': '近 1 日',
+  '2': '近 5 日',
+  '3': '近 10 日',
+  '4': '近 20 日',
+};
+
+function tagBrokerType(name) {
+  const n = String(name || '');
+  if (/摩根|高盛|美林|花旗|瑞銀|野村|大和|法銀巴黎|匯豐|麥格理|德意志|美商|港商|新加坡商|台灣匯立|法商/.test(n)) {
+    return { label: '外資', cls: 'foreign' };
+  }
+  if (/凱基-台北|凱基-松山|凱基-信義|富邦-建國|富邦-嘉義|元大-土城|元大-嘉義|群益-大安|永豐金-松山/.test(n)) {
+    return { label: '隔日沖常客', cls: 'daytrade' };
+  }
+  if (/臺銀|台銀|土銀|合庫|第一金|華南永昌|兆豐|彰銀|臺企銀|台企銀/.test(n)) {
+    return { label: '官股', cls: 'gov' };
+  }
+  return null;
+}
+
+// Cached TWSE T86 Institutional Investors table (refreshed every 10 min)
+let t86Cache = { date: '', map: new Map(), loadedAt: 0 };
+const T86_TTL_MS = 10 * 60 * 1000;
+
+async function getInstitutionalRow(code) {
+  if (t86Cache.map.size && Date.now() - t86Cache.loadedAt < T86_TTL_MS) {
+    return { date: t86Cache.date, row: t86Cache.map.get(code) || null };
+  }
+
+  try {
+    const data = await fetchJsonWithTimeout(
+      'https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999',
+      {},
+      6500
+    );
+    if (Array.isArray(data?.data) && data.data.length) {
+      const map = new Map();
+      for (const r of data.data) {
+        const c = String(r[0] || '').trim();
+        if (!c) continue;
+        // Shares -> lots (張 = shares / 1000)
+        const foreignNet = Math.round(((parseNum(r[4]) || 0) + (parseNum(r[7]) || 0)) / 1000);
+        const trustNet = Math.round((parseNum(r[10]) || 0) / 1000);
+        const dealerNet = Math.round((parseNum(r[11]) || 0) / 1000);
+        const totalNet = Math.round((parseNum(r[18]) ?? (parseNum(r[4]) || 0) + (parseNum(r[7]) || 0) + (parseNum(r[10]) || 0) + (parseNum(r[11]) || 0)) / 1000);
+        map.set(c, { foreignNet, trustNet, dealerNet, totalNet });
+      }
+      t86Cache = { date: data.date || '', map, loadedAt: Date.now() };
+      return { date: t86Cache.date, row: map.get(code) || null };
+    }
+  } catch (err) {
+    console.warn('[T86] institutional fetch failed:', err.message);
+  }
+  return { date: t86Cache.date, row: t86Cache.map.get(code) || null };
+}
+
+export async function getBrokerFlow(symbol, period = '1') {
+  const upper = symbol.trim().toUpperCase();
+  const safePeriod = BROKER_PERIOD_LABEL[period] ? period : '1';
+  const isTwEquity = upper.endsWith('.TW') || upper.endsWith('.TWO');
+
+  if (!isTwEquity) {
+    return {
+      symbol: upper,
+      supported: false,
+      period: safePeriod,
+      periodLabel: BROKER_PERIOD_LABEL[safePeriod],
+      reason: '券商分點買賣超為台灣上市櫃個股 / ETF 專屬籌碼資料，美股與期貨不提供分點明細。',
+      buyers: [],
+      sellers: [],
+      summary: null,
+      institutional: null,
+      timestamp: Date.now(),
+    };
+  }
+
+  const code = upper.replace(/\.TWO?$/, '');
+
+  // Fetch institutional T86 in parallel with broker HTML
+  const instPromise = getInstitutionalRow(code);
+
+  let html = '';
+  let usedHost = '';
+  let lastErr;
+
+  for (const host of BROKER_HOSTS) {
+    try {
+      const url = `https://${host}/z/zc/zco/zco_${encodeURIComponent(code)}_${safePeriod}.djhtm`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6500);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { 'User-Agent': UA, Accept: 'text/html,*/*' },
+      });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      const decoded = new TextDecoder('big5').decode(buf);
+      if (!decoded.includes('買超券商')) throw new Error('No broker table in response');
+      html = decoded;
+      usedHost = host;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  const instRes = await instPromise;
+  const instDate = instRes.date
+    ? `${instRes.date.slice(0, 4)}/${instRes.date.slice(4, 6)}/${instRes.date.slice(6, 8)}`
+    : '';
+
+  if (!html) {
+    return {
+      symbol: upper,
+      supported: true,
+      period: safePeriod,
+      periodLabel: BROKER_PERIOD_LABEL[safePeriod],
+      error: lastErr?.message || '暫時無法取得券商分點資料',
+      buyers: [],
+      sellers: [],
+      summary: null,
+      institutional: instRes.row ? { date: instDate, ...instRes.row } : null,
+      timestamp: Date.now(),
+    };
+  }
+
+  const dateMatch =
+    html.match(/資料日期[:：]\s*([0-9/]+(?:\s*~\s*[0-9/]+)?)/) ||
+    html.match(/(\d{4}\/\d{2}\/\d{2})/);
+  const dataDate = dateMatch ? dateMatch[1].trim() : '';
+
+  const buyers = [];
+  const sellers = [];
+  let totalBuyNet = null;
+  let totalSellNet = null;
+  let avgBuyCost = null;
+  let avgSellCost = null;
+
+  const trMatches = [...html.matchAll(/<TR[^>]*>([\s\S]*?)<\/TR>/gi)];
+  for (const m of trMatches) {
+    const cells = [...m[1].matchAll(/<TD[^>]*>([\s\S]*?)<\/TD>/gi)].map(c =>
+      c[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
+    );
+
+    if (cells.length === 4 && cells[0].includes('合計買超張數')) {
+      totalBuyNet = parseNum(cells[1]);
+      totalSellNet = parseNum(cells[3]);
+      continue;
+    }
+    if (cells.length === 4 && cells[0].includes('平均買超成本')) {
+      avgBuyCost = parseNum(cells[1]);
+      avgSellCost = parseNum(cells[3]);
+      continue;
+    }
+
+    if (cells.length === 10 && cells[0] !== '買超券商' && !cells[0].includes('合計')) {
+      const bName = cells[0];
+      const bBuy = parseNum(cells[1]) ?? 0;
+      const bSell = parseNum(cells[2]) ?? 0;
+      const bNet = parseNum(cells[3]) ?? 0;
+      const bPct = cells[4] || '';
+      if (bName && (bBuy > 0 || bNet > 0)) {
+        buyers.push({
+          rank: buyers.length + 1,
+          broker: bName,
+          tag: tagBrokerType(bName),
+          buy: bBuy,
+          sell: bSell,
+          net: bNet,
+          ratio: bPct,
+        });
+      }
+
+      const sName = cells[5];
+      const sBuy = parseNum(cells[6]) ?? 0;
+      const sSell = parseNum(cells[7]) ?? 0;
+      const sNet = parseNum(cells[8]) ?? 0;
+      const sPct = cells[9] || '';
+      if (sName && (sSell > 0 || sNet > 0)) {
+        sellers.push({
+          rank: sellers.length + 1,
+          broker: sName,
+          tag: tagBrokerType(sName),
+          buy: sBuy,
+          sell: sSell,
+          net: sNet,
+          ratio: sPct,
+        });
+      }
+    }
+  }
+
+  if (totalBuyNet === null) totalBuyNet = buyers.reduce((s, x) => s + x.net, 0);
+  if (totalSellNet === null) totalSellNet = sellers.reduce((s, x) => s + x.net, 0);
+
+  const majorNet = totalBuyNet - totalSellNet;
+  const maxBuyNet = Math.max(1, ...buyers.map(b => b.net));
+  const maxSellNet = Math.max(1, ...sellers.map(s => s.net));
+  buyers.forEach(b => { b.barPct = Math.min(100, Math.round((b.net / maxBuyNet) * 100)); });
+  sellers.forEach(s => { s.barPct = Math.min(100, Math.round((s.net / maxSellNet) * 100)); });
+
+  const foreignBuyCount = buyers.filter(b => b.tag?.cls === 'foreign').length;
+  const foreignSellCount = sellers.filter(s => s.tag?.cls === 'foreign').length;
+
+  return {
+    symbol: upper,
+    code,
+    supported: true,
+    source: usedHost,
+    period: safePeriod,
+    periodLabel: BROKER_PERIOD_LABEL[safePeriod],
+    dataDate,
+    buyers,
+    sellers,
+    summary: {
+      totalBuyNet,
+      totalSellNet,
+      majorNet,
+      avgBuyCost,
+      avgSellCost,
+      foreignBuyCount,
+      foreignSellCount,
+      bias: majorNet > 0 ? '主力偏多吃貨' : (majorNet < 0 ? '主力偏空調節' : '主力多空平衡'),
+    },
+    institutional: instRes.row ? { date: instDate, ...instRes.row } : null,
+    timestamp: Date.now(),
+  };
+}
+
 
 
 
