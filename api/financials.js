@@ -94,120 +94,129 @@ function fmtMoneyRaw(val, currency = 'TWD') {
 async function fetchYahooQuarterlyFundamentals(symbol) {
   const types = [
     'quarterlyTotalRevenue',
+    'quarterlyOperatingRevenue',
+    'quarterlyCostOfRevenue',
     'quarterlyGrossProfit',
     'quarterlyOperatingIncome',
     'quarterlyNetIncome',
     'quarterlyBasicEPS',
     'quarterlyDilutedEPS',
     'quarterlyOrdinarySharesNumber',
-    'trailingPeRatio',
-    'trailingPbRatio',
-    'trailingMarketCap',
+    'quarterlyStockholdersEquity',
   ].join(',');
-  const nowSec = Math.floor(Date.now() / 1000) + 86400 * 30;
+  const nowSec = Math.floor(Date.now() / 1000);
   const fromSec = nowSec - 86400 * 365 * 2.5;
-  const url = `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}?type=${types}&period1=${Math.floor(fromSec)}&period2=${nowSec}`;
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
 
-  try {
-    const data = await fetchJsonSafe(url, 6000);
-    const results = data?.timeseries?.result || [];
-    const byDate = new Map();
-    const trailing = { pe: null, pb: null, marketCap: null };
-    let currency = symbol.endsWith('.TW') || symbol.endsWith('.TWO') ? 'TWD' : 'USD';
+  for (const host of hosts) {
+    try {
+      const url = `https://${host}/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}?type=${types}&period1=${Math.floor(fromSec)}&period2=${nowSec}`;
+      const data = await fetchJsonSafe(url, 6000);
+      const results = data?.timeseries?.result || [];
+      const byDate = new Map();
+      let currency = symbol.endsWith('.TW') || symbol.endsWith('.TWO') ? 'TWD' : 'USD';
 
-    for (const block of results) {
-      const typeName = block?.meta?.type?.[0];
-      const entries = block?.[typeName];
-      if (!Array.isArray(entries) || !entries.length) continue;
+      for (const block of results) {
+        const typeName = block?.meta?.type?.[0];
+        const entries = block?.[typeName];
+        if (!Array.isArray(entries) || !entries.length) continue;
 
-      if (typeName === 'trailingPeRatio' || typeName === 'trailingPbRatio' || typeName === 'trailingMarketCap') {
-        const lastValid = [...entries].reverse().find(x => x?.reportedValue?.raw != null && Number.isFinite(x.reportedValue.raw));
-        if (lastValid) {
-          if (typeName === 'trailingPeRatio') trailing.pe = round2(lastValid.reportedValue.raw);
-          if (typeName === 'trailingPbRatio') trailing.pb = round2(lastValid.reportedValue.raw);
-          if (typeName === 'trailingMarketCap') trailing.marketCap = lastValid.reportedValue.raw;
+        for (const item of entries) {
+          const dt = item?.asOfDate;
+          const val = item?.reportedValue?.raw;
+          if (!dt || val == null || !Number.isFinite(val)) continue;
+          if (item.currencyCode) currency = item.currencyCode;
+          if (!byDate.has(dt)) byDate.set(dt, { date: dt });
+          byDate.get(dt)[typeName] = val;
         }
-        continue;
       }
 
-      for (const item of entries) {
-        const dt = item?.asOfDate;
-        const val = item?.reportedValue?.raw;
-        if (!dt || val == null || !Number.isFinite(val)) continue;
-        if (item.currencyCode) currency = item.currencyCode;
-        if (!byDate.has(dt)) byDate.set(dt, { date: dt });
-        byDate.get(dt)[typeName] = val;
-      }
-    }
-
-    const sorted = Array.from(byDate.values())
-      .filter(r => r.quarterlyTotalRevenue != null || r.quarterlyNetIncome != null || r.quarterlyBasicEPS != null || r.quarterlyDilutedEPS != null)
-      .sort((a, b) => a.date.localeCompare(b.date));
-
-    // Carry forward latest known ordinary shares for exact Taiwan quarterly EPS computation when Yahoo omits quarterlyBasicEPS
-    let lastKnownShares = null;
-    for (const q of sorted) {
-      if (q.quarterlyOrdinarySharesNumber > 0) {
-        lastKnownShares = q.quarterlyOrdinarySharesNumber;
-      }
-    }
-
-    const quarters = sorted.map((q, idx) => {
-      const rev = q.quarterlyTotalRevenue ?? null;
-      const gp = q.quarterlyGrossProfit ?? null;
-      const op = q.quarterlyOperatingIncome ?? null;
-      const ni = q.quarterlyNetIncome ?? null;
-      const shares = q.quarterlyOrdinarySharesNumber || lastKnownShares;
-      let eps = q.quarterlyBasicEPS ?? q.quarterlyDilutedEPS ?? null;
-      if (eps == null && ni != null && shares && shares > 0) {
-        eps = ni / shares;
-      }
-
-      // Compare against previous complete quarter (or same quarter 1 year ago)
-      const prevQ = idx > 0 ? sorted[idx - 1] : null;
-      const yoyQ = idx >= 4 ? sorted[idx - 4] : null;
-      const revQoQPct = rev != null && prevQ?.quarterlyTotalRevenue
-        ? round2(((rev - prevQ.quarterlyTotalRevenue) / Math.abs(prevQ.quarterlyTotalRevenue)) * 100)
-        : null;
-      const revYoYPct = rev != null && yoyQ?.quarterlyTotalRevenue
-        ? round2(((rev - yoyQ.quarterlyTotalRevenue) / Math.abs(yoyQ.quarterlyTotalRevenue)) * 100)
-        : null;
-
-      const grossMarginPct = rev && gp != null ? round2((gp / rev) * 100) : null;
-      const opMarginPct = rev && op != null ? round2((op / rev) * 100) : null;
-      const netMarginPct = rev && ni != null ? round2((ni / rev) * 100) : null;
-
-      const ym = q.date.slice(0, 7);
-      const y = q.date.slice(0, 4);
-      const m = Number(q.date.slice(5, 7));
-      const qNum = Math.ceil(m / 3);
-
-      return {
-        date: q.date,
-        label: `${y} Q${qNum}`,
-        ym,
-        revenue: rev,
-        revenueLabel: fmtMoneyRaw(rev, currency),
-        netIncome: ni,
-        netIncomeLabel: fmtMoneyRaw(ni, currency),
-        eps: round2(eps),
-        grossMarginPct,
-        opMarginPct,
-        netMarginPct,
-        revQoQPct,
-        revYoYPct,
-        isPreliminary: rev == null && eps != null,
+      const resolveRev = q => {
+        if (q.quarterlyTotalRevenue != null) return q.quarterlyTotalRevenue;
+        if (q.quarterlyOperatingRevenue != null) return q.quarterlyOperatingRevenue;
+        if (q.quarterlyGrossProfit != null && q.quarterlyCostOfRevenue != null) {
+          return q.quarterlyGrossProfit + q.quarterlyCostOfRevenue;
+        }
+        return null;
       };
-    });
 
-    return { currency, quarters: quarters.slice(-5), trailing };
-  } catch {
-    return {
-      currency: symbol.endsWith('.TW') || symbol.endsWith('.TWO') ? 'TWD' : 'USD',
-      quarters: [],
-      trailing: { pe: null, pb: null, marketCap: null },
-    };
+      const sorted = Array.from(byDate.values())
+        .filter(r => resolveRev(r) != null || r.quarterlyNetIncome != null || r.quarterlyBasicEPS != null || r.quarterlyDilutedEPS != null)
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      let lastKnownShares = null;
+      let latestEquity = null;
+      for (const q of sorted) {
+        if (q.quarterlyOrdinarySharesNumber > 0) lastKnownShares = q.quarterlyOrdinarySharesNumber;
+        if (q.quarterlyStockholdersEquity > 0) latestEquity = q.quarterlyStockholdersEquity;
+      }
+
+      const quarters = sorted.map((q, idx) => {
+        const rev = resolveRev(q);
+        const gp = q.quarterlyGrossProfit ?? null;
+        const op = q.quarterlyOperatingIncome ?? null;
+        const ni = q.quarterlyNetIncome ?? null;
+        const shares = q.quarterlyOrdinarySharesNumber || lastKnownShares;
+        let eps = q.quarterlyBasicEPS ?? q.quarterlyDilutedEPS ?? null;
+        if (eps == null && ni != null && shares && shares > 0) {
+          eps = ni / shares;
+        }
+
+        const prevQ = idx > 0 ? sorted[idx - 1] : null;
+        const prevRev = prevQ ? resolveRev(prevQ) : null;
+        const yoyQ = idx >= 4 ? sorted[idx - 4] : null;
+        const yoyRev = yoyQ ? resolveRev(yoyQ) : null;
+        const revQoQPct = rev != null && prevRev
+          ? round2(((rev - prevRev) / Math.abs(prevRev)) * 100)
+          : null;
+        const revYoYPct = rev != null && yoyRev
+          ? round2(((rev - yoyRev) / Math.abs(yoyRev)) * 100)
+          : null;
+
+        const grossMarginPct = rev && gp != null ? round2((gp / rev) * 100) : null;
+        const opMarginPct = rev && op != null ? round2((op / rev) * 100) : null;
+        const netMarginPct = rev && ni != null ? round2((ni / rev) * 100) : null;
+
+        const ym = q.date.slice(0, 7);
+        const y = q.date.slice(0, 4);
+        const m = Number(q.date.slice(5, 7));
+        const qNum = Math.ceil(m / 3);
+
+        return {
+          date: q.date,
+          label: `${y} Q${qNum}`,
+          ym,
+          revenue: rev,
+          revenueLabel: fmtMoneyRaw(rev, currency),
+          netIncome: ni,
+          netIncomeLabel: fmtMoneyRaw(ni, currency),
+          eps: round2(eps),
+          grossMarginPct,
+          opMarginPct,
+          netMarginPct,
+          revQoQPct,
+          revYoYPct,
+          isPreliminary: rev == null && eps != null,
+        };
+      });
+
+      // Compute real-time TTM EPS & Book Value Per Share so US PE/PB never return null
+      const epsValid = quarters.filter(q => q.eps != null).slice(-4);
+      const ttmEps = epsValid.length === 4 ? round2(epsValid.reduce((s, q) => s + q.eps, 0)) : null;
+      const bvps = latestEquity && lastKnownShares ? latestEquity / lastKnownShares : null;
+
+      return { currency, quarters: quarters.slice(-5), ttmEps, bvps };
+    } catch {
+      // Try backup Yahoo host
+    }
   }
+
+  return {
+    currency: symbol.endsWith('.TW') || symbol.endsWith('.TWO') ? 'TWD' : 'USD',
+    quarters: [],
+    ttmEps: null,
+    bvps: null,
+  };
 }
 
 // =========================================================================
@@ -1067,13 +1076,15 @@ export default async function handler(req, res) {
       }
     } else if (market === 'US') {
       const usMeta = extraProfile || {};
-      const tr = yhFund?.trailing || {};
       industry = usMeta.industryZh || '';
-      const mcap = usMeta.marketCap ?? tr.marketCap ?? null;
-      if (tr.pe != null || tr.pb != null || usMeta.dividendYield != null || mcap != null) {
+      const mcap = usMeta.marketCap ?? null;
+      const livePx = quote?.price ?? null;
+      const pe = livePx && yhFund?.ttmEps && yhFund.ttmEps > 0 ? round2(livePx / yhFund.ttmEps) : null;
+      const pb = livePx && yhFund?.bvps && yhFund.bvps > 0 ? round2(livePx / yhFund.bvps) : null;
+      if (pe != null || pb != null || usMeta.dividendYield != null || mcap != null) {
         valuation = {
-          pe: tr.pe ?? null,
-          pb: tr.pb ?? null,
+          pe,
+          pb,
           dividendYield: round2(usMeta.dividendYield),
           marketCapLabel: mcap ? fmtMoneyRaw(mcap, 'USD') : null,
         };

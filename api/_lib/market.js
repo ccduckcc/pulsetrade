@@ -553,8 +553,8 @@ async function fetchNasdaqExtendedQuote(symbol, isEtf = false) {
   if (!d?.primaryData) return null;
 
   const status = String(d.marketStatus || '');
-  const isLiveExtended = /global|overnight|extended|pre|after|open/i.test(status) && !/^closed$/i.test(status);
   const p = d.primaryData;
+  const isLiveExtended = (Boolean(p.isRealTime) || /global|overnight|extended|pre|after|open/i.test(status)) && !/^closed$/i.test(status);
   const price = parseNum(String(p.lastSalePrice || '').replace(/[$,]/g, ''));
   const change = parseNum(String(p.netChange || '').replace(/[$,+]/g, ''));
   const changePct = parseNum(String(p.percentageChange || '').replace(/[%,+]/g, ''));
@@ -1493,11 +1493,14 @@ export async function getPerformanceSeries(symbol) {
   const isTaifex = !!TAIFEX_PRODUCTS[upper];
   const yahooSym = isTaifex ? '^TWII' : upper;
 
-  const [dayRes, fiveRes, twoMoRes] = await Promise.allSettled([
+  const [dayRes, fiveRes, twoMoRes, liveQRes] = await Promise.allSettled([
     isTaifex ? fetchTaifexHistory(upper, '1m') : fetchYahooRawSeries(yahooSym, '1d', '1m', true),
     fetchYahooRawSeries(yahooSym, '5d', '15m', false),
     fetchYahooRawSeries(yahooSym, '2mo', '60m', false),
+    isTaifex ? Promise.resolve({}) : getQuotes([upper]),
   ]);
+
+  const liveQ = liveQRes.status === 'fulfilled' ? liveQRes.value?.[upper] : null;
 
   let p1d;
   if (isTaifex && dayRes.status === 'fulfilled') {
@@ -1509,16 +1512,46 @@ export async function getPerformanceSeries(symbol) {
       base,
       false
     );
-  } else if (!isTaifex && dayRes.status === 'fulfilled' && dayRes.value.points.length) {
-    p1d = buildReturnPeriod('當日即時', dayRes.value.points, dayRes.value.prevClose, false);
   } else if (!isTaifex) {
-    // Fallback to 5m if 1m not available
-    try {
-      const fb = await fetchYahooRawSeries(yahooSym, '1d', '5m', true);
-      p1d = buildReturnPeriod('當日即時', fb.points, fb.prevClose, false);
-    } catch {
-      p1d = buildReturnPeriod('當日即時', [], null, false);
+    let rawPts = dayRes.status === 'fulfilled' ? [...(dayRes.value.points || [])] : [];
+    let base = dayRes.status === 'fulfilled' ? dayRes.value.prevClose : null;
+
+    if (!rawPts.length) {
+      try {
+        const fb = await fetchYahooRawSeries(yahooSym, '1d', '5m', true);
+        rawPts = [...(fb.points || [])];
+        base = fb.prevClose ?? base;
+      } catch {
+        // Fallback to live quote below
+      }
     }
+
+    // Real-time sync: backfill during Taiwan opening 09:00–09:20 when Yahoo 1m/5m is empty,
+    // and append latest live TWSE/Nasdaq tick so the 1d chart matches live price with zero lag!
+    if (liveQ && liveQ.price != null && liveQ.prevClose != null) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const isTwLive = liveQ.source === 'TWSE' && liveQ.session === 'REGULAR';
+      const isUsNightLive = liveQ.session === 'NIGHT' && liveQ.source === 'NASDAQ/YAHOO';
+
+      if (!rawPts.length) {
+        base = liveQ.prevClose;
+        const openPx = liveQ.open ?? liveQ.price;
+        rawPts = [
+          { time: nowSec - 60, price: +Number(openPx).toFixed(2) },
+          { time: nowSec, price: +Number(liveQ.price).toFixed(2) },
+        ];
+      } else if (isTwLive || isUsNightLive) {
+        if (isTwLive) base = liveQ.prevClose;
+        const lastPt = rawPts[rawPts.length - 1];
+        if (nowSec > lastPt.time + 30) {
+          rawPts.push({ time: nowSec, price: +Number(liveQ.price).toFixed(2) });
+        } else if (Math.abs(lastPt.price - liveQ.price) > 0.001) {
+          rawPts[rawPts.length - 1] = { time: lastPt.time, price: +Number(liveQ.price).toFixed(2) };
+        }
+      }
+    }
+
+    p1d = buildReturnPeriod('當日即時', rawPts, base, false);
   } else {
     p1d = buildReturnPeriod('當日即時', [], null, false);
   }
