@@ -185,6 +185,9 @@ function buildOrderBook(bids, asks, unit, singleVol) {
   };
 }
 
+// Persistent Chinese name cache populated from TWSE MIS & TWSE/TPEx OpenAPI directory
+const twseNameCache = new Map();
+
 // 1. Fetch Taiwan Stocks from TWSE MIS
 async function fetchTwseQuotes(symbols) {
   if (!symbols.length) return {};
@@ -198,19 +201,32 @@ async function fetchTwseQuotes(symbols) {
     return `tse_${upper.replace('.TW', '')}.tw`;
   });
 
-  try {
-    const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(exList.join('|'))}&json=1&delay=0&_=${Date.now()}`;
-    const data = await fetchJsonWithTimeout(url, {
-      headers: { Referer: 'https://mis.twse.com.tw/stock/fibest.jsp' },
-    });
+  // TWSE MIS occasionally drops cold connections with ECONNRESET; retry once quickly before falling back
+  let data = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(exList.join('|'))}&json=1&delay=0&_=${Date.now()}`;
+      data = await fetchJsonWithTimeout(url, {
+        headers: { Referer: 'https://mis.twse.com.tw/stock/fibest.jsp' },
+      }, attempt === 0 ? 3200 : 3800);
+      if (data?.msgArray?.length) break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
 
-    const rows = data?.msgArray || [];
+  if (data?.msgArray?.length) {
+    const rows = data.msgArray;
     for (const row of rows) {
       const code = row.c;
       if (!code) continue;
       const isOtc = row.ex === 'otc' || String(row.key || '').startsWith('otc_');
       const sym = `${code}.${isOtc ? 'TWO' : 'TW'}`;
-      if (row.n) twseNames[sym] = row.n;
+      if (row.n) {
+        twseNames[sym] = row.n;
+        twseNameCache.set(sym, row.n);
+      }
 
       // IMPORTANT: Skip TWSE weekend IT rehearsal/simulation drill data (Sat/Sun dates)
       // so we fall back to Yahoo Finance official latest trading day close.
@@ -265,17 +281,26 @@ async function fetchTwseQuotes(symbols) {
         updatedAtLabel: fmtTaipeiLabelFromYmdTime(row.d, row.t),
       };
     }
-  } catch (err) {
-    console.warn('[TWSE] fetch failed, falling back to Yahoo:', err.message);
+  } else if (lastErr) {
+    console.warn('[TWSE] fetch failed, falling back to Yahoo:', lastErr.message);
   }
 
-  // Fallback to Yahoo for any TW symbol TWSE missed or skipped (e.g. weekend rehearsal drills)
+  // Fallback to Yahoo for any TW symbol TWSE missed or skipped (e.g. cold-start reset or weekend drills)
   const missing = symbols.filter(s => !results[s.toUpperCase()]);
   if (missing.length) {
-    const yahooFallback = await fetchYahooQuotes(missing);
+    const needsDir = missing.some(s => {
+      const u = s.toUpperCase();
+      return !NAME_MAP.has(u) && !twseNames[u] && !twseNameCache.has(u) && !twDirCache.bySymbol.has(u);
+    });
+    const [yahooFallback] = await Promise.all([
+      fetchYahooQuotes(missing),
+      needsDir ? loadTaiwanStockDirectory().catch(() => []) : Promise.resolve([]),
+    ]);
     for (const [sym, q] of Object.entries(yahooFallback)) {
-      if (twseNames[sym] && !NAME_MAP.has(sym)) {
-        q.name = twseNames[sym];
+      const upper = sym.toUpperCase();
+      const zhName = NAME_MAP.get(upper) || twseNames[upper] || twseNameCache.get(upper) || twDirCache.bySymbol.get(upper);
+      if (zhName) {
+        q.name = zhName;
       }
       results[sym] = q;
     }
@@ -692,9 +717,12 @@ async function fetchSingleYahooQuote(symbol) {
       let changePct = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
       let dataTs = (useExtended ? latestBarTs : meta.regularMarketTime) || latestBarTs || Math.floor(Date.now() / 1000);
 
+      const rawVol = parseNum(meta.regularMarketVolume) ?? 0;
+      const normalizedVol = isTw ? Math.round(rawVol / 1000) : rawVol;
+
       const baseQuoteObj = {
         symbol,
-        name: NAME_MAP.get(upper) || meta.shortName || meta.longName || symbol,
+        name: NAME_MAP.get(upper) || twseNameCache.get(upper) || twDirCache.bySymbol.get(upper) || meta.shortName || meta.longName || symbol,
         market: isEtf ? 'ETF' : (isTw ? 'TW' : 'US'),
         source,
         currency: meta.currency || (isTw ? 'TWD' : 'USD'),
@@ -706,7 +734,7 @@ async function fetchSingleYahooQuote(symbol) {
         open: +Number(sessionOpen).toFixed(2),
         high: +Number(dayHigh).toFixed(2),
         low: +Number(dayLow).toFixed(2),
-        volume: parseNum(meta.regularMarketVolume) ?? 0,
+        volume: normalizedVol,
         bid,
         ask,
         session,
@@ -1019,7 +1047,7 @@ export async function getHistory(symbol, interval = '15m', range) {
 }
 
 // Cached full Taiwan stock & ETF directory (~2,400 TWSE + TPEx stocks) for Chinese name search
-let twDirCache = { items: [], loadedAt: 0 };
+let twDirCache = { items: [], bySymbol: new Map(), loadedAt: 0 };
 const TW_DIR_TTL_MS = 12 * 3600 * 1000;
 
 async function loadTaiwanStockDirectory() {
@@ -1028,6 +1056,7 @@ async function loadTaiwanStockDirectory() {
   }
 
   const items = [];
+  const bySymbol = new Map();
   const [twseRes, tpexRes] = await Promise.allSettled([
     fetchJsonWithTimeout('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL', {}, 6000),
     fetchJsonWithTimeout('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes', {}, 6000),
@@ -1039,8 +1068,10 @@ async function loadTaiwanStockDirectory() {
       const name = String(row.Name || '').trim();
       if (!code || !name) continue;
       const isEtf = code.startsWith('00');
+      const symbol = `${code}.TW`;
+      bySymbol.set(symbol, name);
       items.push({
-        symbol: `${code}.TW`,
+        symbol,
         code,
         name,
         market: isEtf ? 'ETF' : 'TW',
@@ -1055,8 +1086,10 @@ async function loadTaiwanStockDirectory() {
       const name = String(row.CompanyName || '').trim();
       if (!code || !name) continue;
       const isEtf = code.startsWith('00');
+      const symbol = `${code}.TWO`;
+      bySymbol.set(symbol, name);
       items.push({
-        symbol: `${code}.TWO`,
+        symbol,
         code,
         name,
         market: isEtf ? 'ETF' : 'TW',
@@ -1066,7 +1099,7 @@ async function loadTaiwanStockDirectory() {
   }
 
   if (items.length) {
-    twDirCache = { items, loadedAt: Date.now() };
+    twDirCache = { items, bySymbol, loadedAt: Date.now() };
   }
   return twDirCache.items;
 }

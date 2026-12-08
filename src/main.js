@@ -506,13 +506,62 @@ function getAllTrackedSymbols() {
   return Array.from(set);
 }
 
+const CJK_NAME_RE = /[\u4e00-\u9fff]/;
+
+function isTwStockSymbol(sym) {
+  const u = String(sym || '').toUpperCase();
+  return u.endsWith('.TW') || u.endsWith('.TWO');
+}
+
+function pickDisplayName(symbol, incomingName, fallbackName) {
+  const inc = String(incomingName || '').trim();
+  const fb = String(fallbackName || '').trim();
+  if (isTwStockSymbol(symbol)) {
+    if (CJK_NAME_RE.test(inc)) return inc;
+    if (CJK_NAME_RE.test(fb)) return fb;
+  }
+  return inc || fb || symbol;
+}
+
+function mergeIncomingQuotes(incomingQuotes) {
+  const next = { ...state.quotes };
+  let watchlistUpdated = false;
+  for (const [sym, rawQ] of Object.entries(incomingQuotes || {})) {
+    if (!rawQ) continue;
+    const prevQ = state.quotes[sym];
+    const watchItem = state.watchlist.find(w => w.symbol === sym);
+    const bestFallback = pickDisplayName(sym, prevQ?.name, watchItem?.name);
+    const safeName = pickDisplayName(sym, rawQ.name, bestFallback);
+    next[sym] = { ...rawQ, name: safeName };
+
+    // Keep watchlist Chinese name up to date whenever a valid Chinese name arrives
+    if (watchItem && isTwStockSymbol(sym) && CJK_NAME_RE.test(safeName) && !CJK_NAME_RE.test(watchItem.name || '')) {
+      watchItem.name = safeName;
+      watchlistUpdated = true;
+    }
+  }
+  state.quotes = next;
+  if (watchlistUpdated) {
+    store.saveWatchlist(state.watchlist);
+  }
+}
+
+// Sanitize any stale English fallback names stored in localStorage quote snapshots on boot
+for (const [sym, q] of Object.entries(state.quotes || {})) {
+  if (!q || !isTwStockSymbol(sym)) continue;
+  const watchItem = state.watchlist.find(w => w.symbol === sym);
+  if (watchItem?.name) {
+    q.name = pickDisplayName(sym, q.name, watchItem.name);
+  }
+}
+
 // Fast single-symbol quote refresh so switching stocks updates the hero price in ~250ms
 async function fetchActiveQuoteFast(symbol = state.activeSymbol) {
   if (!symbol) return;
   try {
     const data = await fetchLiveJson(`/api/quote?symbols=${encodeURIComponent(symbol)}`);
     if (data?.quotes?.[symbol]) {
-      state.quotes = { ...state.quotes, ...data.quotes };
+      mergeIncomingQuotes(data.quotes);
       state.lastUpdated = new Date();
       store.saveQuotesSnapshot(state.quotes);
       renderQuoteHero();
@@ -540,16 +589,21 @@ async function fetchQuotes(force = false) {
   try {
     const data = await fetchLiveJson(`/api/quote?symbols=${encodeURIComponent(symbols.join(','))}`);
     if (data?.quotes) {
+      const nowMs = Date.now();
       for (const [sym, q] of Object.entries(data.quotes)) {
-        const prevVol = state.prevVolumes[sym];
-        if (prevVol != null && q.volume != null && q.volume >= prevVol) {
-          state.lastVolDelta[sym] = q.volume - prevVol;
+        const prev = state.prevVolumes[sym];
+        const sameSource = prev && prev.source && q.source && prev.source === q.source;
+        const recentPoll = prev && (nowMs - prev.at <= 60 * 1000);
+        if (prev && sameSource && recentPoll && prev.volume > 0 && q.volume != null && q.volume >= prev.volume) {
+          state.lastVolDelta[sym] = q.volume - prev.volume;
+        } else {
+          state.lastVolDelta[sym] = 0;
         }
         if (q.volume != null) {
-          state.prevVolumes[sym] = q.volume;
+          state.prevVolumes[sym] = { volume: q.volume, source: q.source || '', at: nowMs };
         }
       }
-      state.quotes = { ...state.quotes, ...data.quotes };
+      mergeIncomingQuotes(data.quotes);
       state.lastUpdated = new Date();
       store.saveQuotesSnapshot(state.quotes);
       evaluatePriceAlerts();
@@ -3296,7 +3350,7 @@ function renderWatchRowHtml(item) {
     <div class="watch-row ${active}" data-watch-sym="${escHtml(item.symbol)}">
       <div style="min-width:0">
         <div class="watch-name" style="display:flex;align-items:center;gap:6px">
-          <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(q?.name || item.name)}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(pickDisplayName(item.symbol, q?.name, item.name))}</span>
           ${isHotVol ? `<span class="vol-hot-badge">🔥爆量</span>` : ''}
         </div>
         <div class="watch-sym mono">
