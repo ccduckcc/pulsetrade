@@ -1627,46 +1627,330 @@ function tagBrokerType(name) {
   return null;
 }
 
-// Cached TWSE T86 Institutional Investors table (refreshed every 10 min)
+// // Cached TWSE T86 & TPEx 3-Institutional daily tables (refreshed every 10 min)
 let t86Cache = { date: '', map: new Map(), loadedAt: 0 };
+let tpex3iCache = { date: '', map: new Map(), loadedAt: 0 };
+const instHistCache = new Map();
 const T86_TTL_MS = 10 * 60 * 1000;
 
-async function getInstitutionalRow(code) {
-  if (t86Cache.map.size && Date.now() - t86Cache.loadedAt < T86_TTL_MS) {
+async function getInstitutionalRow(code, isOtc = false) {
+  if (!isOtc) {
+    if (t86Cache.map.size && Date.now() - t86Cache.loadedAt < T86_TTL_MS) {
+      return { date: t86Cache.date, row: t86Cache.map.get(code) || null };
+    }
+    try {
+      const data = await fetchJsonWithTimeout(
+        'https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999',
+        {},
+        7500
+      );
+      if (Array.isArray(data?.data) && data.data.length) {
+        const map = new Map();
+        for (const r of data.data) {
+          const c = String(r[0] || '').trim();
+          if (!c) continue;
+          const foreignBuy = Math.round(((parseNum(r[2]) || 0) + (parseNum(r[5]) || 0)) / 1000);
+          const foreignSell = Math.round(((parseNum(r[3]) || 0) + (parseNum(r[6]) || 0)) / 1000);
+          const foreignNet = Math.round(((parseNum(r[4]) || 0) + (parseNum(r[7]) || 0)) / 1000);
+
+          const trustBuy = Math.round((parseNum(r[8]) || 0) / 1000);
+          const trustSell = Math.round((parseNum(r[9]) || 0) / 1000);
+          const trustNet = Math.round((parseNum(r[10]) || 0) / 1000);
+
+          const dealerBuy = Math.round(((parseNum(r[12]) || 0) + (parseNum(r[15]) || 0)) / 1000);
+          const dealerSell = Math.round(((parseNum(r[13]) || 0) + (parseNum(r[16]) || 0)) / 1000);
+          const dealerNet = Math.round((parseNum(r[11]) || 0) / 1000);
+
+          const totalBuy = foreignBuy + trustBuy + dealerBuy;
+          const totalSell = foreignSell + trustSell + dealerSell;
+          const totalNet = Math.round(
+            (parseNum(r[18]) ?? ((parseNum(r[4]) || 0) + (parseNum(r[7]) || 0) + (parseNum(r[10]) || 0) + (parseNum(r[11]) || 0))) / 1000
+          );
+
+          map.set(c, {
+            foreignBuy, foreignSell, foreignNet,
+            trustBuy, trustSell, trustNet,
+            dealerBuy, dealerSell, dealerNet,
+            totalBuy, totalSell, totalNet,
+          });
+        }
+        t86Cache = { date: data.date || '', map, loadedAt: Date.now() };
+        return { date: t86Cache.date, row: map.get(code) || null };
+      }
+    } catch (err) {
+      console.warn('[T86] institutional fetch failed:', err.message);
+    }
     return { date: t86Cache.date, row: t86Cache.map.get(code) || null };
   }
 
+  // TPEx OTC official 3-institutional daily buy/sell/net shares
+  if (tpex3iCache.map.size && Date.now() - tpex3iCache.loadedAt < T86_TTL_MS) {
+    return { date: tpex3iCache.date, row: tpex3iCache.map.get(code) || null };
+  }
   try {
     const data = await fetchJsonWithTimeout(
-      'https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999',
+      'https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D',
       {},
-      6500
+      7500
     );
-    if (Array.isArray(data?.data) && data.data.length) {
+    const list = data?.tables?.[0]?.data || data?.aaData || [];
+    if (Array.isArray(list) && list.length) {
       const map = new Map();
-      for (const r of data.data) {
+      for (const r of list) {
         const c = String(r[0] || '').trim();
         if (!c) continue;
-        // Shares -> lots (張 = shares / 1000)
-        const foreignNet = Math.round(((parseNum(r[4]) || 0) + (parseNum(r[7]) || 0)) / 1000);
-        const trustNet = Math.round((parseNum(r[10]) || 0) / 1000);
-        const dealerNet = Math.round((parseNum(r[11]) || 0) / 1000);
-        const totalNet = Math.round((parseNum(r[18]) ?? (parseNum(r[4]) || 0) + (parseNum(r[7]) || 0) + (parseNum(r[10]) || 0) + (parseNum(r[11]) || 0)) / 1000);
-        map.set(c, { foreignNet, trustNet, dealerNet, totalNet });
+        const foreignBuy = Math.round((parseNum(r[8]) || 0) / 1000);
+        const foreignSell = Math.round((parseNum(r[9]) || 0) / 1000);
+        const foreignNet = Math.round((parseNum(r[10]) || 0) / 1000);
+
+        const trustBuy = Math.round((parseNum(r[11]) || 0) / 1000);
+        const trustSell = Math.round((parseNum(r[12]) || 0) / 1000);
+        const trustNet = Math.round((parseNum(r[13]) || 0) / 1000);
+
+        const dealerBuy = Math.round((parseNum(r[20]) || 0) / 1000);
+        const dealerSell = Math.round((parseNum(r[21]) || 0) / 1000);
+        const dealerNet = Math.round((parseNum(r[22]) || 0) / 1000);
+
+        const totalBuy = foreignBuy + trustBuy + dealerBuy;
+        const totalSell = foreignSell + trustSell + dealerSell;
+        const totalNet = Math.round((parseNum(r[23]) ?? (foreignNet + trustNet + dealerNet) * 1000) / 1000);
+
+        map.set(c, {
+          foreignBuy, foreignSell, foreignNet,
+          trustBuy, trustSell, trustNet,
+          dealerBuy, dealerSell, dealerNet,
+          totalBuy, totalSell, totalNet,
+        });
       }
-      t86Cache = { date: data.date || '', map, loadedAt: Date.now() };
-      return { date: t86Cache.date, row: map.get(code) || null };
+      const rawDate = String(data?.date || data?.reportDate || '').replace(/\D/g, '');
+      tpex3iCache = { date: rawDate, map, loadedAt: Date.now() };
+      return { date: tpex3iCache.date, row: map.get(code) || null };
     }
   } catch (err) {
-    console.warn('[T86] institutional fetch failed:', err.message);
+    console.warn('[TPEx 3insti] fetch failed:', err.message);
   }
-  return { date: t86Cache.date, row: t86Cache.map.get(code) || null };
+  return { date: tpex3iCache.date, row: tpex3iCache.map.get(code) || null };
+}
+
+async function fetchInstitutionalHistory(code) {
+  const hit = instHistCache.get(code);
+  if (hit && Date.now() - hit.at < T86_TTL_MS) return hit.data;
+
+  const end = new Date(Date.now() + 8 * 3600 * 1000);
+  const start = new Date(end.getTime() - 45 * 86400 * 1000);
+  const fmtYmd = d => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  const cStr = fmtYmd(start);
+  const dStr = fmtYmd(end);
+
+  for (const host of BROKER_HOSTS) {
+    try {
+      const url = `https://${host}/z/zc/zcl/zcl.djhtm?a=${encodeURIComponent(code)}&c=${cStr}&d=${dStr}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { 'User-Agent': UA, Accept: 'text/html,*/*' },
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const html = new TextDecoder('big5').decode(await res.arrayBuffer());
+      const trs = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
+      const rows = [];
+      for (const m of trs) {
+        const cells = [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(c =>
+          c[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
+        );
+        if (cells.length >= 6 && /^\d{2,3}\/\d{2}\/\d{2}$/.test(cells[0])) {
+          const [ry, rm, rd] = cells[0].split('/');
+          const adYear = Number(ry) + 1911;
+          rows.push({
+            date: `${adYear}/${rm}/${rd}`,
+            shortDate: `${rm}/${rd}`,
+            foreignNet: Math.round(parseNum(cells[1]) || 0),
+            trustNet: Math.round(parseNum(cells[2]) || 0),
+            dealerNet: Math.round(parseNum(cells[3]) || 0),
+            totalNet: Math.round(parseNum(cells[4]) || 0),
+            foreignHoldPct: parseNum(String(cells[9] || '').replace('%', '')),
+            totalHoldPct: parseNum(String(cells[10] || '').replace('%', '')),
+          });
+        }
+      }
+      if (rows.length) {
+        const sliced = rows.slice(0, 15);
+        instHistCache.set(code, { data: sliced, at: Date.now() });
+        return sliced;
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+  return hit?.data || [];
+}
+
+function calcStreak(list, key) {
+  if (!list.length) return 0;
+  const first = list[0][key] || 0;
+  if (first === 0) return 0;
+  const sign = first > 0 ? 1 : -1;
+  let count = 0;
+  for (const row of list) {
+    const v = row[key] || 0;
+    if ((sign > 0 && v > 0) || (sign < 0 && v < 0)) count += 1;
+    else break;
+  }
+  return sign * count;
+}
+
+function buildInstitutionalTrend(todayRow, history, dateLabel) {
+  const hist = Array.isArray(history) ? history : [];
+  const latest = todayRow || (hist[0] ? {
+    foreignBuy: null, foreignSell: null, foreignNet: hist[0].foreignNet,
+    trustBuy: null, trustSell: null, trustNet: hist[0].trustNet,
+    dealerBuy: null, dealerSell: null, dealerNet: hist[0].dealerNet,
+    totalBuy: null, totalSell: null, totalNet: hist[0].totalNet,
+  } : null);
+
+  if (!latest && !hist.length) return null;
+
+  const effDate = dateLabel || hist[0]?.date || '';
+  const sumN = (n, key) => hist.slice(0, n).reduce((s, r) => s + (r[key] || 0), 0);
+
+  const sum5 = {
+    foreign: sumN(5, 'foreignNet'),
+    trust: sumN(5, 'trustNet'),
+    dealer: sumN(5, 'dealerNet'),
+    total: sumN(5, 'totalNet'),
+  };
+  const sum10 = {
+    foreign: sumN(10, 'foreignNet'),
+    trust: sumN(10, 'trustNet'),
+    dealer: sumN(10, 'dealerNet'),
+    total: sumN(10, 'totalNet'),
+  };
+
+  const streaks = {
+    foreign: calcStreak(hist, 'foreignNet'),
+    trust: calcStreak(hist, 'trustNet'),
+    dealer: calcStreak(hist, 'dealerNet'),
+    total: calcStreak(hist, 'totalNet'),
+  };
+
+  const foreignHoldPct = hist[0]?.foreignHoldPct ?? null;
+  const totalHoldPct = hist[0]?.totalHoldPct ?? null;
+  const holdRefIdx = Math.min(4, hist.length - 1);
+  const foreignHoldDelta5d =
+    foreignHoldPct != null && hist[holdRefIdx]?.foreignHoldPct != null
+      ? +(foreignHoldPct - hist[holdRefIdx].foreignHoldPct).toFixed(2)
+      : null;
+  const totalHoldDelta5d =
+    totalHoldPct != null && hist[holdRefIdx]?.totalHoldPct != null
+      ? +(totalHoldPct - hist[holdRefIdx].totalHoldPct).toFixed(2)
+      : null;
+
+  // Trend classification & actionable narrative
+  const f = latest.foreignNet || 0;
+  const t = latest.trustNet || 0;
+  const d = latest.dealerNet || 0;
+  const tot = latest.totalNet || 0;
+  const f5 = sum5.foreign;
+  const t5 = sum5.trust;
+  const tot5 = sum5.total;
+
+  let verdict = '籌碼多空觀望';
+  let tone = 'neutral';
+  let summary = '三大法人進出幅度平緩，短期以區間震盪整理為主。';
+
+  if (f > 0 && t > 0 && d > 0) {
+    verdict = '三法同步買超';
+    tone = 'bull';
+    summary = `外資、投信與自營商同站買方，合計淨買超 +${tot.toLocaleString()} 張，籌碼集中度強勁，有利多頭波段延續。`;
+  } else if (f > 0 && t > 0) {
+    verdict = '土洋齊買吸籌';
+    tone = 'bull';
+    summary = `外資（+${f.toLocaleString()} 張）與投信（+${t.toLocaleString()} 張）聯手買超，屬中長線最穩健的法人共振多頭訊號。`;
+  } else if (f < 0 && t < 0 && d < 0) {
+    verdict = '三法同步賣超';
+    tone = 'bear';
+    summary = `外資、投信與自營商全面調節，合計淨賣超 ${tot.toLocaleString()} 張，短線籌碼承壓，宜待法人賣壓收斂再行介入。`;
+  } else if (f < 0 && t < 0) {
+    verdict = '土洋齊賣調節';
+    tone = 'bear';
+    summary = `外資（${f.toLocaleString()} 張）與投信（${t.toLocaleString()} 張）同步站在賣方，上檔套牢壓力加重，需防範籌碼鬆動。`;
+  } else if (t > 0 && f < 0) {
+    verdict = '土洋對作（投信撐盤）';
+    tone = tot5 >= 0 ? 'bull' : 'neutral';
+    summary = `外資逢高調節 ${f.toLocaleString()} 張，但投信逆勢承接 +${t.toLocaleString()} 張護盤，屬典型土洋對作格局，觀察投信是否延續買超。`;
+  } else if (f > 0 && t < 0) {
+    verdict = '土洋對作（外資回補）';
+    tone = tot >= 0 ? 'bull' : 'neutral';
+    summary = `外資積極回補 +${f.toLocaleString()} 張，投信則順勢結帳 ${t.toLocaleString()} 張，外資主導盤面方向。`;
+  } else if (tot > 0 && tot5 > 0) {
+    verdict = '法人偏多吸籌';
+    tone = 'bull';
+    summary = `三大法人近 5 日累計淨買超 +${tot5.toLocaleString()} 張，籌碼流向偏多。`;
+  } else if (tot < 0 && tot5 < 0) {
+    verdict = '法人偏空調節';
+    tone = 'bear';
+    summary = `三大法人近 5 日累計淨賣超 ${tot5.toLocaleString()} 張，籌碼偏空整理。`;
+  }
+
+  const fmtStreakTxt = (who, s) =>
+    s >= 2 ? `${who}連買 ${s} 日` : s <= -2 ? `${who}連賣 ${Math.abs(s)} 日` : null;
+
+  const signals = [];
+  const streakParts = [
+    fmtStreakTxt('外資', streaks.foreign),
+    fmtStreakTxt('投信', streaks.trust),
+    fmtStreakTxt('自營商', streaks.dealer),
+  ].filter(Boolean);
+  if (streakParts.length) {
+    signals.push(`連續動向：${streakParts.join(' · ')}。`);
+  }
+
+  if (hist.length >= 2) {
+    const prevTot = hist[1].totalNet || 0;
+    if (tot > 0 && prevTot < 0) {
+      signals.push(`轉折訊號：三大法人由賣轉買（昨日 ${prevTot.toLocaleString()} → 今日 +${tot.toLocaleString()} 張），留意低檔止跌契機。`);
+    } else if (tot < 0 && prevTot > 0) {
+      signals.push(`轉折訊號：三大法人由買轉賣（昨日 +${prevTot.toLocaleString()} → 今日 ${tot.toLocaleString()} 張），留意短線獲利了結賣壓。`);
+    }
+  }
+
+  if (hist.length >= 5) {
+    signals.push(
+      `波段累積：近 5 日三大法人合計 ${tot5 >= 0 ? '+' : ''}${tot5.toLocaleString()} 張（外資 ${f5 >= 0 ? '+' : ''}${f5.toLocaleString()} / 投信 ${t5 >= 0 ? '+' : ''}${t5.toLocaleString()}）${hist.length >= 10 ? `；近 10 日合計 ${sum10.total >= 0 ? '+' : ''}${sum10.total.toLocaleString()} 張` : ''}。`
+    );
+  }
+
+  if (foreignHoldPct != null) {
+    const deltaTxt =
+      foreignHoldDelta5d != null
+        ? `（近 5 日 ${foreignHoldDelta5d > 0 ? '+' : ''}${foreignHoldDelta5d}%）`
+        : '';
+    signals.push(`持股水位：外資持股比 ${foreignHoldPct}%${deltaTxt}${totalHoldPct != null ? `，三大法人總持股比 ${totalHoldPct}%` : ''}。`);
+  }
+
+  return {
+    date: effDate,
+    ...latest,
+    streaks,
+    sum5,
+    sum10,
+    foreignHoldPct,
+    totalHoldPct,
+    foreignHoldDelta5d,
+    totalHoldDelta5d,
+    trend: { verdict, tone, summary, signals },
+    history: hist.slice(0, 10),
+  };
 }
 
 export async function getBrokerFlow(symbol, period = '1') {
   const upper = symbol.trim().toUpperCase();
   const safePeriod = BROKER_PERIOD_LABEL[period] ? period : '1';
-  const isTwEquity = upper.endsWith('.TW') || upper.endsWith('.TWO');
+  const isTwListed = upper.endsWith('.TW');
+  const isTwOtc = upper.endsWith('.TWO');
+  const isTwEquity = isTwListed || isTwOtc;
 
   if (!isTwEquity) {
     return {
@@ -1674,7 +1958,7 @@ export async function getBrokerFlow(symbol, period = '1') {
       supported: false,
       period: safePeriod,
       periodLabel: BROKER_PERIOD_LABEL[safePeriod],
-      reason: '券商分點買賣超為台灣上市櫃個股 / ETF 專屬籌碼資料，美股與期貨不提供分點明細。',
+      reason: '三大法人與券商分點買賣超為台灣上市櫃個股 / ETF 專屬籌碼資料，美股與期貨不提供分點與三大法人明細。',
       buyers: [],
       sellers: [],
       summary: null,
@@ -1685,8 +1969,9 @@ export async function getBrokerFlow(symbol, period = '1') {
 
   const code = upper.replace(/\.TWO?$/, '');
 
-  // Fetch institutional T86 in parallel with broker HTML
-  const instPromise = getInstitutionalRow(code);
+  // Fetch official TWSE/TPEx daily buy/sell/net lots + multi-day institutional history in parallel with broker HTML
+  const instPromise = getInstitutionalRow(code, isTwOtc);
+  const instHistPromise = fetchInstitutionalHistory(code);
 
   let html = '';
   let usedHost = '';
@@ -1714,10 +1999,11 @@ export async function getBrokerFlow(symbol, period = '1') {
     }
   }
 
-  const instRes = await instPromise;
-  const instDate = instRes.date
+  const [instRes, instHist] = await Promise.all([instPromise, instHistPromise]);
+  const instDate = instRes.date && instRes.date.length >= 8
     ? `${instRes.date.slice(0, 4)}/${instRes.date.slice(4, 6)}/${instRes.date.slice(6, 8)}`
     : '';
+  const institutional = buildInstitutionalTrend(instRes.row, instHist, instDate);
 
   if (!html) {
     return {
@@ -1729,7 +2015,7 @@ export async function getBrokerFlow(symbol, period = '1') {
       buyers: [],
       sellers: [],
       summary: null,
-      institutional: instRes.row ? { date: instDate, ...instRes.row } : null,
+      institutional,
       timestamp: Date.now(),
     };
   }
@@ -1810,7 +2096,7 @@ export async function getBrokerFlow(symbol, period = '1') {
   sellers.forEach(s => { s.barPct = Math.min(100, Math.round((s.net / maxSellNet) * 100)); });
 
   const foreignBuyCount = buyers.filter(b => b.tag?.cls === 'foreign').length;
-  const foreignSellCount = sellers.filter(s => s.tag?.cls === 'foreign').length;
+  const foreignSellCount = sellers.filter(b => b.tag?.cls === 'foreign').length;
 
   return {
     symbol: upper,
@@ -1832,10 +2118,11 @@ export async function getBrokerFlow(symbol, period = '1') {
       foreignSellCount,
       bias: majorNet > 0 ? '主力偏多吃貨' : (majorNet < 0 ? '主力偏空調節' : '主力多空平衡'),
     },
-    institutional: instRes.row ? { date: instDate, ...instRes.row } : null,
+    institutional,
     timestamp: Date.now(),
   };
 }
+
 
 
 

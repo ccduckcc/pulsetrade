@@ -1053,11 +1053,11 @@ function mountShell() {
 
                 <div class="detail-nav-group cat-purple">
                   <div class="detail-group-head">
-                    <span class="detail-group-label">🏦 籌碼與策略</span>
-                    <span class="detail-group-hint">分點・買賣評分</span>
+                    <span class="detail-group-label">🏛️ 籌碼與策略</span>
+                    <span class="detail-group-hint">三大法人・分點・評分</span>
                   </div>
                   <div class="detail-group-pills cols-2">
-                    <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏦 分點 <span class="badge-count" id="badge-brokers">--</span></button>
+                    <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏛️ 法人 <span class="badge-count" id="badge-brokers">--</span></button>
                     <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 建議 <span class="badge-count" id="badge-advisor">--</span></button>
                   </div>
                 </div>
@@ -2023,11 +2023,26 @@ function renderBrokersPanel() {
   const inst = data?.institutional;
   const buyers = data?.buyers || [];
   const sellers = data?.sellers || [];
+  const instSeries = state.instChartSeries || 'total';
 
   const fmtLots = v => {
     if (v === null || v === undefined) return '--';
     const sign = v > 0 ? '+' : '';
     return `${sign}${Number(v).toLocaleString()} 張`;
+  };
+
+  const fmtShortLots = v => {
+    if (v === null || v === undefined) return '--';
+    const abs = Math.abs(v);
+    const sign = v > 0 ? '+' : v < 0 ? '-' : '';
+    if (abs >= 10000) return `${sign}${(abs / 10000).toFixed(1)}萬`;
+    if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}k`;
+    return `${sign}${abs}`;
+  };
+
+  const fmtStreak = s => {
+    if (!s) return '持平';
+    return s > 0 ? `連買 ${s} 日` : `連賣 ${Math.abs(s)} 日`;
   };
 
   const renderBrokerList = (list, side) => {
@@ -2054,9 +2069,148 @@ function renderBrokersPanel() {
     `).join('');
   };
 
+  // Build interactive 10-day diverging bar chart data (oldest left -> newest right)
+  const histAsc = inst?.history?.length ? [...inst.history].reverse() : [];
+  const seriesKeyMap = { total: 'totalNet', foreign: 'foreignNet', trust: 'trustNet', dealer: 'dealerNet' };
+  const activeKey = seriesKeyMap[instSeries] || 'totalNet';
+  const maxAbsBar = Math.max(1, ...histAsc.map(r => Math.abs(r[activeKey] || 0)));
+
   el.innerHTML = `
     <div class="broker-wrap">
-      <!-- 大項 1: 主力分點動向總覽 -->
+      ${inst ? `
+        <!-- 大項 1: 三大法人買賣張數與籌碼趨勢分析 -->
+        <div class="section-block cat-blue">
+          <div class="section-block-head">
+            <span class="section-block-title">🏛️ 三大法人買賣張數與趨勢分析</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${inst.date ? `<span class="source-badge">官方 ${escHtml(inst.date)}</span>` : ''}
+              ${inst.trend ? `<span class="trend-pill ${inst.trend.tone}">${escHtml(inst.trend.verdict)}</span>` : ''}
+            </div>
+          </div>
+          <div class="section-block-body">
+            ${inst.trend ? `
+              <div class="inst-trend-box ${inst.trend.tone}">
+                <div class="inst-trend-summary">${escHtml(inst.trend.summary)}</div>
+                ${inst.trend.signals?.length ? `
+                  <div class="inst-signals">
+                    ${inst.trend.signals.map(s => `<div class="inst-signal-item">• ${escHtml(s)}</div>`).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            ` : ''}
+
+            <div class="broker-inst-grid mono">
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">外資及陸資</div>
+                <div class="ob-metric-val text-${dirClass(inst.foreignNet)}">${fmtLots(inst.foreignNet)}</div>
+                ${inst.foreignBuy != null ? `<div class="ob-metric-sub">買 ${inst.foreignBuy.toLocaleString()} / 賣 ${inst.foreignSell.toLocaleString()} 張</div>` : ''}
+                <div class="ob-metric-sub">
+                  <b class="text-${dirClass(inst.streaks?.foreign)}">${fmtStreak(inst.streaks?.foreign)}</b>
+                  ${inst.sum5 ? ` · 5日 <span class="text-${dirClass(inst.sum5.foreign)}">${fmtShortLots(inst.sum5.foreign)}</span>` : ''}
+                </div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">投信</div>
+                <div class="ob-metric-val text-${dirClass(inst.trustNet)}">${fmtLots(inst.trustNet)}</div>
+                ${inst.trustBuy != null ? `<div class="ob-metric-sub">買 ${inst.trustBuy.toLocaleString()} / 賣 ${inst.trustSell.toLocaleString()} 張</div>` : ''}
+                <div class="ob-metric-sub">
+                  <b class="text-${dirClass(inst.streaks?.trust)}">${fmtStreak(inst.streaks?.trust)}</b>
+                  ${inst.sum5 ? ` · 5日 <span class="text-${dirClass(inst.sum5.trust)}">${fmtShortLots(inst.sum5.trust)}</span>` : ''}
+                </div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">自營商</div>
+                <div class="ob-metric-val text-${dirClass(inst.dealerNet)}">${fmtLots(inst.dealerNet)}</div>
+                ${inst.dealerBuy != null ? `<div class="ob-metric-sub">買 ${inst.dealerBuy.toLocaleString()} / 賣 ${inst.dealerSell.toLocaleString()} 張</div>` : ''}
+                <div class="ob-metric-sub">
+                  <b class="text-${dirClass(inst.streaks?.dealer)}">${fmtStreak(inst.streaks?.dealer)}</b>
+                  ${inst.sum5 ? ` · 5日 <span class="text-${dirClass(inst.sum5.dealer)}">${fmtShortLots(inst.sum5.dealer)}</span>` : ''}
+                </div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">三大法人合計</div>
+                <div class="ob-metric-val text-${dirClass(inst.totalNet)}">${fmtLots(inst.totalNet)}</div>
+                ${inst.totalBuy != null ? `<div class="ob-metric-sub">總買 ${inst.totalBuy.toLocaleString()} / 總賣 ${inst.totalSell.toLocaleString()} 張</div>` : ''}
+                <div class="ob-metric-sub">
+                  ${inst.foreignHoldPct != null ? `外資持股 ${inst.foreignHoldPct}%` : `5日 ${fmtShortLots(inst.sum5?.total)} 張`}
+                  ${inst.totalHoldPct != null ? ` · 三法 ${inst.totalHoldPct}%` : ''}
+                </div>
+              </div>
+            </div>
+
+            ${histAsc.length ? `
+              <div>
+                <div class="inst-chart-head">
+                  <span class="sub-item-tag">近 ${histAsc.length} 日趨勢</span>
+                  <div class="inst-series-pills">
+                    ${[
+                      { id: 'total', label: '合計' },
+                      { id: 'foreign', label: '外資' },
+                      { id: 'trust', label: '投信' },
+                      { id: 'dealer', label: '自營商' },
+                    ].map(opt => `<button type="button" class="tf-btn ${opt.id === instSeries ? 'active' : ''}" data-inst-series="${opt.id}">${opt.label}</button>`).join('')}
+                  </div>
+                </div>
+                <div class="inst-chart-card">
+                  <div class="inst-bars-grid">
+                    ${histAsc.map(r => {
+                      const val = r[activeKey] || 0;
+                      const pct = Math.max(8, Math.round((Math.abs(val) / maxAbsBar) * 100));
+                      const isPos = val >= 0;
+                      return `
+                        <div class="inst-bar-col">
+                          <div class="inst-bar-val mono text-${dirClass(val)}">${fmtShortLots(val)}</div>
+                          <div class="inst-bar-track">
+                            <div class="inst-bar-half top">
+                              ${isPos && val !== 0 ? `<div class="inst-bar-fill bull" style="height:${pct}%"></div>` : ''}
+                            </div>
+                            <div class="inst-bar-axis"></div>
+                            <div class="inst-bar-half bottom">
+                              ${!isPos ? `<div class="inst-bar-fill bear" style="height:${pct}%"></div>` : ''}
+                            </div>
+                          </div>
+                          <div class="inst-bar-date mono">${escHtml(r.shortDate)}</div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div class="ob-card">
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>日期</th>
+                        <th class="num-col">外資 (張)</th>
+                        <th class="num-col">投信 (張)</th>
+                        <th class="num-col">自營商 (張)</th>
+                        <th class="num-col">合計 (張)</th>
+                        <th class="num-col">外資持股%</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${inst.history.map(r => `
+                        <tr>
+                          <td class="mono" style="font-weight:700">${escHtml(r.shortDate)}</td>
+                          <td class="num-col mono text-${dirClass(r.foreignNet)}">${r.foreignNet > 0 ? '+' : ''}${r.foreignNet.toLocaleString()}</td>
+                          <td class="num-col mono text-${dirClass(r.trustNet)}">${r.trustNet > 0 ? '+' : ''}${r.trustNet.toLocaleString()}</td>
+                          <td class="num-col mono text-${dirClass(r.dealerNet)}">${r.dealerNet > 0 ? '+' : ''}${r.dealerNet.toLocaleString()}</td>
+                          <td class="num-col mono text-${dirClass(r.totalNet)}" style="font-weight:700">${r.totalNet > 0 ? '+' : ''}${r.totalNet.toLocaleString()}</td>
+                          <td class="num-col mono">${r.foreignHoldPct != null ? `${r.foreignHoldPct}%` : '--'}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- 大項 2: 主力分點動向總覽 -->
       <div class="section-block cat-purple">
         <div class="section-block-head">
           <span class="section-block-title">🏦 券商分點主力動向（Top 15）</span>
@@ -2086,7 +2240,7 @@ function renderBrokersPanel() {
                 ? `<span class="mono">內外盤：<b class="text-${book.tapeTone}">${escHtml(book.tapeSide)}</b> · 五檔買賣比 <b>${book.bidAskRatio}x</b>（買 ${book.bidPct}% / 賣 ${book.askPct}%）</span>`
                 : `<span class="text-secondary">今日累計量 <b class="mono">${q ? fmtVol(q.volume) : '--'}</b> 張</span>`}
             </div>
-            <span class="text-muted fs-xs">註：證交所官方分點於每日盤後約 17:00 公告，盤中上方同步提供即時五檔判讀</span>
+            <span class="text-muted fs-xs">註：三大法人與券商分點由證交所／櫃買中心於每日盤後約 15:30–17:00 公告</span>
           </div>
 
           ${sum ? `
@@ -2124,36 +2278,6 @@ function renderBrokersPanel() {
         </div>
       </div>
 
-      ${inst ? `
-        <!-- 大項 2: 證交所三大法人買賣超 -->
-        <div class="section-block cat-blue">
-          <div class="section-block-head">
-            <span class="section-block-title">🏛️ 三大法人買賣超</span>
-            <span class="section-major-tag">官方 ${escHtml(inst.date)}</span>
-          </div>
-          <div class="section-block-body">
-            <div class="broker-inst-grid mono">
-              <div class="ob-metric-card">
-                <div class="ob-metric-label">外資及陸資</div>
-                <div class="ob-metric-val text-${dirClass(inst.foreignNet)}">${fmtLots(inst.foreignNet)}</div>
-              </div>
-              <div class="ob-metric-card">
-                <div class="ob-metric-label">投信</div>
-                <div class="ob-metric-val text-${dirClass(inst.trustNet)}">${fmtLots(inst.trustNet)}</div>
-              </div>
-              <div class="ob-metric-card">
-                <div class="ob-metric-label">自營商</div>
-                <div class="ob-metric-val text-${dirClass(inst.dealerNet)}">${fmtLots(inst.dealerNet)}</div>
-              </div>
-              <div class="ob-metric-card">
-                <div class="ob-metric-label">三大法人合計</div>
-                <div class="ob-metric-val text-${dirClass(inst.totalNet)}">${fmtLots(inst.totalNet)}</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      ` : ''}
-
       <!-- 大項 3: 買超 / 賣超分點 TOP 15 明細 -->
       <div class="section-block cat-green">
         <div class="section-block-head">
@@ -2186,6 +2310,13 @@ function renderBrokersPanel() {
       </div>
     </div>
   `;
+
+  el.querySelectorAll('[data-inst-series]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.instChartSeries = btn.dataset.instSeries;
+      renderBrokersPanel();
+    });
+  });
 
   el.querySelectorAll('[data-bperiod]').forEach(btn => {
     btn.addEventListener('click', () => {

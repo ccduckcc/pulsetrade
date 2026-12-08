@@ -4633,6 +4633,165 @@ html, body {
   word-break: break-word;
 }
 
+/* =====================================================================
+   v7 Three Major Institutional Investors Trend Analysis (三大法人買賣張數與趨勢)
+   ===================================================================== */
+.inst-trend-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(11, 14, 20, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+.inst-trend-box.bull {
+  border-color: var(--up-bg);
+  background: linear-gradient(180deg, var(--up-bg) 0%, rgba(11, 14, 20, 0.85) 85%);
+}
+
+.inst-trend-box.bear {
+  border-color: var(--down-bg);
+  background: linear-gradient(180deg, var(--down-bg) 0%, rgba(11, 14, 20, 0.85) 85%);
+}
+
+.inst-trend-summary {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.inst-signals {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.inst-signal-item {
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.inst-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.inst-series-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.inst-chart-card {
+  padding: 10px 8px 8px;
+  border-radius: 10px;
+  background: rgba(11, 14, 20, 0.76);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  overflow: hidden;
+}
+
+.inst-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+  align-items: stretch;
+}
+
+.inst-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.inst-bar-val {
+  font-size: clamp(9px, 2.3vw, 11px);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  text-align: center;
+}
+
+.inst-bar-track {
+  width: 100%;
+  height: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.inst-bar-half {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  justify-content: center;
+}
+
+.inst-bar-half.top {
+  align-items: flex-end;
+}
+
+.inst-bar-half.bottom {
+  align-items: flex-start;
+}
+
+.inst-bar-axis {
+  width: 100%;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.25);
+}
+
+.inst-bar-fill {
+  width: 66%;
+  max-width: 18px;
+  min-height: 3px;
+}
+
+.inst-bar-fill.bull {
+  background: var(--up);
+  border-radius: 3px 3px 0 0;
+}
+
+.inst-bar-fill.bear {
+  background: var(--down);
+  border-radius: 0 0 3px 3px;
+}
+
+.inst-bar-date {
+  font-size: clamp(9px, 2.3vw, 11px);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .inst-series-pills {
+    flex: 1;
+    min-width: 190px;
+  }
+
+  .inst-bars-grid {
+    gap: 2px;
+  }
+
+  .inst-bar-track {
+    height: 66px;
+  }
+}
+
+
 
 
 
