@@ -90,7 +90,7 @@ const state = {
   volumeLogs: store.getVolumeLogs(),
   portfolio: store.getPortfolio(),
   settings: store.getSettings(),
-  quotes: {},
+  quotes: store.getQuotesSnapshot(),
   prevVolumes: {},
   lastVolDelta: {},
   hotVolumeSymbols: {},
@@ -125,6 +125,37 @@ let refreshTimer = null;
 let searchDebounce = null;
 let alertsViewMounted = false;
 let portfolioViewMounted = false;
+let quotesInFlight = false;
+let pollTickCount = 0;
+
+// In-memory per-symbol tab cache so switching tabs or returning to a stock renders in 0ms
+const tabCache = new Map();
+const TAB_TTL_MS = {
+  perf: 15 * 1000,
+  trend: 25 * 1000,
+  brokers: 180 * 1000,
+  financials: 180 * 1000,
+  news: 120 * 1000,
+  earnings: 180 * 1000,
+};
+
+function getTabCache(bucket, key) {
+  const hit = tabCache.get(`${bucket}:${key}`);
+  if (!hit) return null;
+  if (Date.now() - hit.at > (TAB_TTL_MS[bucket] || 60000)) return null;
+  return hit.data;
+}
+
+function setTabCache(bucket, key, data) {
+  if (!data || data.error) return;
+  tabCache.set(`${bucket}:${key}`, { data, at: Date.now() });
+}
+
+function clearSymbolTabCache(symbol) {
+  for (const k of Array.from(tabCache.keys())) {
+    if (k.includes(`:${symbol}`)) tabCache.delete(k);
+  }
+}
 
 function persistWorkspace() {
   store.saveWorkspace(state);
@@ -162,10 +193,15 @@ function saveApiBase(url) {
   }
 }
 
-// Always-fresh fetch helper (supports both live online URL and bundled APK fallback)
-async function fetchLiveJson(url) {
+// Fast fetch helper: supports Vercel Edge CDN hits on analytical endpoints & live no-store on tick endpoints
+async function fetchLiveJson(url, { edgeCache = false, force = false } = {}) {
   const base = url.startsWith('/api/') ? getApiBase() : '';
   const fullUrl = `${base}${url}`;
+  if (edgeCache && !force) {
+    const res = await fetch(fullUrl);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  }
   const sep = fullUrl.includes('?') ? '&' : '?';
   const res = await fetch(`${fullUrl}${sep}_t=${Date.now()}`, {
     cache: 'no-store',
@@ -470,10 +506,34 @@ function getAllTrackedSymbols() {
   return Array.from(set);
 }
 
+// Fast single-symbol quote refresh so switching stocks updates the hero price in ~250ms
+async function fetchActiveQuoteFast(symbol = state.activeSymbol) {
+  if (!symbol) return;
+  try {
+    const data = await fetchLiveJson(`/api/quote?symbols=${encodeURIComponent(symbol)}`);
+    if (data?.quotes?.[symbol]) {
+      state.quotes = { ...state.quotes, ...data.quotes };
+      state.lastUpdated = new Date();
+      store.saveQuotesSnapshot(state.quotes);
+      renderQuoteHero();
+      renderTickerStrip();
+      renderWatchlist();
+      renderInlineOrderBook();
+      syncLiveQuoteIntoPerf();
+      if (state.view === 'terminal' && state.detailTab === 'orderbook') renderOrderBookPanel();
+      updateLiveIndicator();
+    }
+  } catch {
+    // Full watchlist poll will still recover
+  }
+}
+
 // API calls
-async function fetchQuotes() {
+async function fetchQuotes(force = false) {
+  if (quotesInFlight && !force) return;
   const symbols = getAllTrackedSymbols();
   if (!symbols.length) return;
+  quotesInFlight = true;
   state.loadingQuotes = true;
   updateLiveIndicator();
 
@@ -491,12 +551,14 @@ async function fetchQuotes() {
       }
       state.quotes = { ...state.quotes, ...data.quotes };
       state.lastUpdated = new Date();
+      store.saveQuotesSnapshot(state.quotes);
       evaluatePriceAlerts();
       evaluateVolumeAnomalies(true);
     }
   } catch (err) {
     console.warn('fetchQuotes error:', err);
   } finally {
+    quotesInFlight = false;
     state.loadingQuotes = false;
     updateLiveIndicator();
     renderTickerStrip();
@@ -562,7 +624,17 @@ async function fetchHistory(symbol = state.activeSymbol, interval = state.interv
   }
 }
 
-async function fetchNews(symbol = state.activeSymbol) {
+async function fetchNews(symbol = state.activeSymbol, force = false) {
+  const cached = !force ? getTabCache('news', symbol) : null;
+  if (cached) {
+    state.newsData = cached;
+    state.loadingNews = false;
+    renderDetailTabBadges();
+    renderEventBanner();
+    if (state.detailTab === 'news') renderNewsPanel();
+    return;
+  }
+
   state.loadingNews = true;
   state.newsData = null;
   if (state.detailTab === 'news') renderNewsPanel();
@@ -573,10 +645,12 @@ async function fetchNews(symbol = state.activeSymbol) {
 
   try {
     const data = await fetchLiveJson(
-      `/api/news?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`
+      `/api/news?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`,
+      { edgeCache: true, force }
     );
     if (symbol !== state.activeSymbol) return;
     state.newsData = data;
+    setTabCache('news', symbol, data);
   } catch (err) {
     console.warn('fetchNews error:', err);
     if (symbol === state.activeSymbol) {
@@ -590,7 +664,16 @@ async function fetchNews(symbol = state.activeSymbol) {
   }
 }
 
-async function fetchEarnings(symbol = state.activeSymbol) {
+async function fetchEarnings(symbol = state.activeSymbol, force = false) {
+  const cached = !force ? getTabCache('earnings', symbol) : null;
+  if (cached) {
+    state.earningsData = cached;
+    state.loadingEarnings = false;
+    renderDetailTabBadges();
+    if (state.detailTab === 'earnings') renderEarningsPanel();
+    return;
+  }
+
   state.loadingEarnings = true;
   state.earningsData = null;
   if (state.detailTab === 'earnings') renderEarningsPanel();
@@ -601,10 +684,12 @@ async function fetchEarnings(symbol = state.activeSymbol) {
 
   try {
     const data = await fetchLiveJson(
-      `/api/earnings?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`
+      `/api/earnings?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`,
+      { edgeCache: true, force }
     );
     if (symbol !== state.activeSymbol) return;
     state.earningsData = data;
+    setTabCache('earnings', symbol, data);
   } catch (err) {
     console.warn('fetchEarnings error:', err);
     if (symbol === state.activeSymbol) {
@@ -662,7 +747,16 @@ function syncLiveQuoteIntoPerf() {
   }
 }
 
-async function fetchPerformance(symbol = state.activeSymbol, silent = false) {
+async function fetchPerformance(symbol = state.activeSymbol, silent = false, force = false) {
+  const cached = !silent && !force ? getTabCache('perf', symbol) : null;
+  if (cached) {
+    state.perfData = cached;
+    state.loadingPerf = false;
+    syncLiveQuoteIntoPerf();
+    renderPerfPanel();
+    return;
+  }
+
   if (!silent) {
     state.loadingPerf = true;
     state.perfData = null;
@@ -673,6 +767,7 @@ async function fetchPerformance(symbol = state.activeSymbol, silent = false) {
     const data = await fetchLiveJson(`/api/performance?symbol=${encodeURIComponent(symbol)}`);
     if (symbol !== state.activeSymbol) return;
     state.perfData = data;
+    setTabCache('perf', symbol, data);
     syncLiveQuoteIntoPerf();
   } catch (err) {
     console.warn('fetchPerformance error:', err);
@@ -685,17 +780,29 @@ async function fetchPerformance(symbol = state.activeSymbol, silent = false) {
   }
 }
 
-async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPeriod) {
+async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPeriod, force = false) {
+  const cacheKey = `${symbol}:${period}`;
+  const cached = !force ? getTabCache('brokers', cacheKey) : null;
+  if (cached) {
+    state.brokerData = cached;
+    state.loadingBrokers = false;
+    renderDetailTabBadges();
+    if (state.detailTab === 'brokers') renderBrokersPanel();
+    return;
+  }
+
   state.loadingBrokers = true;
   state.brokerData = null;
   if (state.detailTab === 'brokers') renderBrokersPanel();
 
   try {
     const data = await fetchLiveJson(
-      `/api/brokers?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`
+      `/api/brokers?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}`,
+      { edgeCache: true, force }
     );
     if (symbol !== state.activeSymbol || period !== state.brokerPeriod) return;
     state.brokerData = data;
+    setTabCache('brokers', cacheKey, data);
   } catch (err) {
     console.warn('fetchBrokers error:', err);
     if (symbol === state.activeSymbol) {
@@ -708,15 +815,31 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
   }
 }
 
-async function fetchTrend(symbol = state.activeSymbol) {
+async function fetchTrend(symbol = state.activeSymbol, force = false) {
+  const cached = !force ? getTabCache('trend', symbol) : null;
+  if (cached) {
+    state.trendData = cached;
+    state.loadingTrend = false;
+    if (!cached?.timeframes?.[state.trendTf]?.ready && cached?.defaultTf) {
+      state.trendTf = cached.defaultTf;
+    }
+    renderDetailTabBadges();
+    if (state.detailTab === 'trend') renderTrendPanel();
+    return;
+  }
+
   state.loadingTrend = true;
   state.trendData = null;
   if (state.detailTab === 'trend') renderTrendPanel();
 
   try {
-    const data = await fetchLiveJson(`/api/trend?symbol=${encodeURIComponent(symbol)}`);
+    const data = await fetchLiveJson(`/api/trend?symbol=${encodeURIComponent(symbol)}`, {
+      edgeCache: true,
+      force,
+    });
     if (symbol !== state.activeSymbol) return;
     state.trendData = data;
+    setTabCache('trend', symbol, data);
     if (!data?.timeframes?.[state.trendTf]?.ready && data?.defaultTf) {
       state.trendTf = data.defaultTf;
     }
@@ -732,7 +855,16 @@ async function fetchTrend(symbol = state.activeSymbol) {
   }
 }
 
-async function fetchFinancials(symbol = state.activeSymbol) {
+async function fetchFinancials(symbol = state.activeSymbol, force = false) {
+  const cached = !force ? getTabCache('financials', symbol) : null;
+  if (cached) {
+    state.financialsData = cached;
+    state.loadingFinancials = false;
+    renderDetailTabBadges();
+    if (state.detailTab === 'financials') renderFinancialsPanel();
+    return;
+  }
+
   state.loadingFinancials = true;
   state.financialsData = null;
   if (state.detailTab === 'financials') renderFinancialsPanel();
@@ -743,10 +875,12 @@ async function fetchFinancials(symbol = state.activeSymbol) {
 
   try {
     const data = await fetchLiveJson(
-      `/api/financials?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`
+      `/api/financials?symbol=${encodeURIComponent(symbol)}&name=${encodeURIComponent(name)}`,
+      { edgeCache: true, force }
     );
     if (symbol !== state.activeSymbol) return;
     state.financialsData = data;
+    setTabCache('financials', symbol, data);
   } catch (err) {
     console.warn('fetchFinancials error:', err);
     if (symbol === state.activeSymbol) {
@@ -756,6 +890,40 @@ async function fetchFinancials(symbol = state.activeSymbol) {
     state.loadingFinancials = false;
     renderDetailTabBadges();
     if (state.detailTab === 'financials') renderFinancialsPanel();
+  }
+}
+
+// On-demand loader: only fetches the tab the user is actually viewing (zero 8-request stampede!)
+function ensureTabData(tab, force = false) {
+  const sym = state.activeSymbol;
+  if (tab === 'chart' || tab === 'advisor' || tab === 'orderbook') {
+    if (force || state.history?.symbol !== sym || state.history?.interval !== state.interval) {
+      fetchHistory(sym, state.interval);
+    }
+  } else if (tab === 'perf') {
+    if (force || state.perfData?.symbol !== sym) {
+      fetchPerformance(sym, false, force);
+    }
+  } else if (tab === 'trend') {
+    if (force || state.trendData?.symbol !== sym) {
+      fetchTrend(sym, force);
+    }
+  } else if (tab === 'brokers') {
+    if (force || state.brokerData?.symbol !== sym) {
+      fetchBrokers(sym, state.brokerPeriod, force);
+    }
+  } else if (tab === 'financials') {
+    if (force || state.financialsData?.symbol !== sym) {
+      fetchFinancials(sym, force);
+    }
+  } else if (tab === 'earnings') {
+    if (force || state.earningsData?.symbol !== sym) {
+      fetchEarnings(sym, force);
+    }
+  } else if (tab === 'news') {
+    if (force || state.newsData?.symbol !== sym) {
+      fetchNews(sym, force);
+    }
   }
 }
 
@@ -931,15 +1099,21 @@ function evaluateVolumeAnomalies(scanWatchlist = false) {
 
 function restartPolling() {
   if (refreshTimer) clearInterval(refreshTimer);
+  pollTickCount = 0;
   const sec = Number(state.settings.refreshSec);
   if (sec > 0) {
     refreshTimer = setInterval(() => {
       if (document.hidden) return;
+      pollTickCount += 1;
       fetchQuotes();
-      if (state.view === 'terminal' && state.detailTab === 'chart' && ['1m', '5m', '15m'].includes(state.interval)) {
-        fetchHistory();
-      } else if (state.view === 'terminal' && state.detailTab === 'perf' && state.perfRange === '1d') {
-        fetchPerformance(state.activeSymbol, true);
+      // Sync heavy K-line / 1d perf bars every ~15s (every 3rd tick on 5s, 5th tick on 3s) while quotes stream every tick!
+      const barModulo = sec <= 3 ? 5 : sec <= 5 ? 3 : 2;
+      if (pollTickCount % barModulo === 0) {
+        if (state.view === 'terminal' && state.detailTab === 'chart' && ['1m', '5m', '15m'].includes(state.interval)) {
+          fetchHistory();
+        } else if (state.view === 'terminal' && state.detailTab === 'perf' && state.perfRange === '1d') {
+          fetchPerformance(state.activeSymbol, true);
+        }
       }
     }, sec * 1000);
   }
@@ -994,6 +1168,7 @@ function mountShell() {
               ${state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌'}
             </button>
             <select class="ctrl-select desktop-only" id="select-refresh" aria-label="自動更新頻率">
+              <option value="3" ${state.settings.refreshSec == 3 ? 'selected' : ''}>3秒極速</option>
               <option value="5" ${state.settings.refreshSec == 5 ? 'selected' : ''}>5秒更新</option>
               <option value="10" ${state.settings.refreshSec == 10 ? 'selected' : ''}>10秒更新</option>
               <option value="30" ${state.settings.refreshSec == 30 ? 'selected' : ''}>30秒更新</option>
@@ -1236,7 +1411,8 @@ function mountShell() {
               <div class="form-row">
                 <label class="form-label" for="set-refresh-sec">自動更新頻率</label>
                 <select class="form-select" id="set-refresh-sec">
-                  <option value="5" ${state.settings.refreshSec == 5 ? 'selected' : ''}>每 5 秒</option>
+                  <option value="3" ${state.settings.refreshSec == 3 ? 'selected' : ''}>每 3 秒（極速）</option>
+                  <option value="5" ${state.settings.refreshSec == 5 ? 'selected' : ''}>每 5 秒（推薦）</option>
                   <option value="10" ${state.settings.refreshSec == 10 ? 'selected' : ''}>每 10 秒</option>
                   <option value="30" ${state.settings.refreshSec == 30 ? 'selected' : ''}>每 30 秒</option>
                   <option value="0" ${state.settings.refreshSec == 0 ? 'selected' : ''}>手動更新</option>
@@ -1364,17 +1540,13 @@ function bindGlobalEvents() {
     restartPolling();
   });
 
-  // Manual refresh (force live re-fetch of everything)
+  // Manual refresh (force live re-fetch of quotes + current active tab immediately!)
   document.getElementById('btn-refresh').addEventListener('click', () => {
-    fetchQuotes();
-    fetchHistory();
-    fetchPerformance();
-    fetchTrend();
-    fetchFinancials();
-    fetchBrokers();
-    fetchNews();
-    fetchEarnings();
-    showToast('已更新', '正在同步最新報價、趨勢、財報、五檔、分點與新聞', 'info');
+    clearSymbolTabCache(state.activeSymbol);
+    fetchActiveQuoteFast(state.activeSymbol);
+    ensureTabData(state.detailTab, true);
+    fetchQuotes(true);
+    showToast('已更新', '正在高速同步最新報價與目前分頁資料', 'info');
   });
 
   // Auto-refresh immediately when returning to the PWA from background
@@ -1597,6 +1769,10 @@ function switchDetailTab(tab, save = true) {
   } else if (tab === 'news') {
     renderNewsPanel();
   }
+
+  if (save) {
+    ensureTabData(tab);
+  }
 }
 
 function renderTrendPanel() {
@@ -1714,7 +1890,7 @@ function renderTrendPanel() {
     });
   });
 
-  document.getElementById('btn-reload-trend')?.addEventListener('click', () => fetchTrend());
+  document.getElementById('btn-reload-trend')?.addEventListener('click', () => fetchTrend(state.activeSymbol, true));
 }
 
 function renderFinancialsPanel() {
@@ -1734,7 +1910,7 @@ function renderFinancialsPanel() {
         <div style="margin-top:12px"><button type="button" class="btn-ghost" id="btn-retry-fin">重新整理</button></div>
       </div>
     `;
-    document.getElementById('btn-retry-fin')?.addEventListener('click', () => fetchFinancials());
+    document.getElementById('btn-retry-fin')?.addEventListener('click', () => fetchFinancials(state.activeSymbol, true));
     return;
   }
 
@@ -1984,7 +2160,7 @@ function renderFinancialsPanel() {
     </div>
   `;
 
-  document.getElementById('btn-reload-fin')?.addEventListener('click', () => fetchFinancials());
+  document.getElementById('btn-reload-fin')?.addEventListener('click', () => fetchFinancials(state.activeSymbol, true));
 }
 
 function renderBrokersPanel() {
@@ -2327,7 +2503,7 @@ function renderBrokersPanel() {
   });
 
   document.getElementById('btn-reload-brokers')?.addEventListener('click', () => {
-    fetchBrokers(state.activeSymbol, state.brokerPeriod);
+    fetchBrokers(state.activeSymbol, state.brokerPeriod, true);
   });
 }
 
@@ -2944,17 +3120,24 @@ function selectSymbol(symbol, meta) {
     switchView('terminal');
   }
 
+  // Hydrate any cached tab data for this symbol instantly (0ms), otherwise clear stale symbol data
+  state.perfData = getTabCache('perf', symbol);
+  state.trendData = getTabCache('trend', symbol);
+  state.brokerData = getTabCache('brokers', `${symbol}:${state.brokerPeriod}`);
+  state.financialsData = getTabCache('financials', symbol);
+  state.newsData = getTabCache('news', symbol);
+  state.earningsData = getTabCache('earnings', symbol);
+
   renderTickerStrip();
   renderWatchlist();
   renderQuoteHero();
-  fetchHistory(symbol, state.interval);
-  fetchPerformance(symbol);
-  fetchTrend(symbol);
-  fetchFinancials(symbol);
-  fetchBrokers(symbol, state.brokerPeriod);
-  fetchNews(symbol);
-  fetchEarnings(symbol);
-  fetchQuotes();
+  renderDetailTabBadges();
+
+  // Priority 1 (0ms): active symbol quote + ONLY the currently visible tab (no 8-request congestion!)
+  fetchActiveQuoteFast(symbol);
+  ensureTabData(state.detailTab);
+  // Priority 2: refresh full watchlist quotes shortly after without blocking active chart
+  setTimeout(() => fetchQuotes(), 250);
 }
 
 function updateLiveIndicator() {
@@ -4254,13 +4437,13 @@ function bindNativeServerModal() {
 mountShell();
 bindNativeServerModal();
 if (!needsRemoteApiBase() || getApiBase()) {
-  fetchQuotes();
-  fetchHistory(state.activeSymbol, state.interval);
-  fetchPerformance(state.activeSymbol);
-  fetchTrend(state.activeSymbol);
-  fetchFinancials(state.activeSymbol);
-  fetchBrokers(state.activeSymbol, state.brokerPeriod);
-  fetchNews(state.activeSymbol);
-  fetchEarnings(state.activeSymbol);
+  // Priority 1: instant active quote + visible tab (zero 8-request browser queue congestion!)
+  fetchActiveQuoteFast(state.activeSymbol);
+  ensureTabData(state.detailTab);
+  // Priority 2: full watchlist quotes + lightweight news badge in background
+  setTimeout(() => {
+    fetchQuotes();
+    if (state.detailTab !== 'news') fetchNews(state.activeSymbol);
+  }, 250);
 }
 restartPolling();

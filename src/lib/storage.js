@@ -8,6 +8,7 @@ const KEYS = {
   PORTFOLIO: 'pulsetrade_portfolio_v1',
   SETTINGS: 'pulsetrade_settings_v1',
   WORKSPACE: 'pulsetrade_workspace_v1',
+  QUOTES_SNAP: 'pulsetrade_quotes_snap_v1',
 };
 
 export const DEFAULT_WATCHLIST = [
@@ -39,7 +40,7 @@ export function inferMarketCategory(symbol, fallback = 'US') {
 
 export const DEFAULT_SETTINGS = {
   colorMode: 'tw', // 'tw' = 紅漲綠跌, 'us' = 綠漲紅跌
-  refreshSec: 10,
+  refreshSec: 5,
   soundEnabled: true,
   usdTwd: 32.5,
   volumeAlertEnabled: true,
@@ -154,6 +155,18 @@ export const store = {
       modalCategory: ws.modalCategory,
       overlays: ws.overlays,
     });
+  },
+
+  getQuotesSnapshot() {
+    const snap = readJson(KEYS.QUOTES_SNAP, null);
+    if (!snap || typeof snap !== 'object' || !snap.quotes) return {};
+    // Only reuse cached quote snapshot if less than 12 hours old
+    if (Date.now() - (snap.at || 0) > 12 * 3600 * 1000) return {};
+    return snap.quotes;
+  },
+  saveQuotesSnapshot(quotes) {
+    if (!quotes || typeof quotes !== 'object') return;
+    writeJson(KEYS.QUOTES_SNAP, { at: Date.now(), quotes });
   },
 
   exportBackup() {

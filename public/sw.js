@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pulsetrade-shell-v12';
+const CACHE_NAME = 'pulsetrade-shell-v13';
 
 self.addEventListener('install', event => {
   self.skipWaiting();

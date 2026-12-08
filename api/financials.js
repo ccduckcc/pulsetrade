@@ -962,7 +962,7 @@ function computeTrendVerdict(monthlyRev, quarters, twIncome) {
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
 
   const symbol = String(req.query?.symbol || '').trim().toUpperCase();
   const nameParam = String(req.query?.name || '').trim();

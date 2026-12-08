@@ -285,65 +285,89 @@ async function fetchTwseQuotes(symbols) {
 }
 
 // 2. Fetch TAIFEX Futures (Day & Night Sessions + Full 5-Level Order Book)
+const taifexContractCache = new Map();
+const TAIFEX_CONTRACT_TTL_MS = 15 * 60 * 1000;
+
 async function fetchTaifexProduct(symbolKey) {
   const spec = TAIFEX_PRODUCTS[symbolKey];
   if (!spec) return null;
 
-  const data = await fetchJsonWithTimeout('https://mis.taifex.com.tw/futures/api/getQuoteList', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Referer: 'https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/',
-    },
-    body: JSON.stringify({
-      MarketType: spec.marketType,
-      SymbolType: 'F',
-      KindID: '1',
-      CID: spec.cid,
-      ExpireMonth: '',
-      RowSize: '全部',
-      PageNo: '',
-      SortColumn: '',
-      AscDesc: 'A',
-    }),
-  });
+  const taifexHeaders = {
+    'Content-Type': 'application/json',
+    Referer: 'https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/',
+  };
 
-  const list = data?.RtData?.QuoteList || [];
-  // Filter out spot indices (-P, -S) and calendar spreads (containing /)
-  const contracts = list.filter(
-    q =>
-      q.SymbolID &&
-      !q.SymbolID.endsWith('-P') &&
-      !q.SymbolID.endsWith('-S') &&
-      !q.SymbolID.includes('/')
-  );
+  let primary = null;
+  let detail = null;
 
-  if (!contracts.length) return null;
-
-  // Prefer the front-month contract (first contract with a valid price or highest volume)
-  let primary = contracts.find(q => parseNum(q.CLastPrice) !== null) || contracts[0];
-  if (contracts.length > 1) {
-    const v0 = parseNum(contracts[0].CTotalVolume) || 0;
-    const v1 = parseNum(contracts[1].CTotalVolume) || 0;
-    if (v1 > v0 * 1.5 && parseNum(contracts[1].CLastPrice) !== null) {
-      primary = contracts[1];
+  // Fast path: if front-month SymbolID is cached, hit getQuoteDetail directly (1 round-trip instead of 2!)
+  const cachedId = taifexContractCache.get(symbolKey);
+  if (cachedId && Date.now() - cachedId.at < TAIFEX_CONTRACT_TTL_MS) {
+    try {
+      const detData = await fetchJsonWithTimeout('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
+        method: 'POST',
+        headers: taifexHeaders,
+        body: JSON.stringify({ SymbolID: [cachedId.symbolId] }),
+      }, 3200);
+      const row = detData?.RtData?.QuoteList?.[0];
+      if (row && (parseNum(row.CLastPrice) !== null || parseNum(row.CRefPrice) !== null)) {
+        detail = row;
+        primary = row;
+      }
+    } catch {
+      // Fall through to full getQuoteList discovery
     }
   }
 
-  // Fetch full 5-level order book & single tick volume via getQuoteDetail
-  let detail = null;
-  try {
-    const detData = await fetchJsonWithTimeout('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
+  if (!primary) {
+    const data = await fetchJsonWithTimeout('https://mis.taifex.com.tw/futures/api/getQuoteList', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Referer: 'https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/',
-      },
-      body: JSON.stringify({ SymbolID: [primary.SymbolID] }),
+      headers: taifexHeaders,
+      body: JSON.stringify({
+        MarketType: spec.marketType,
+        SymbolType: 'F',
+        KindID: '1',
+        CID: spec.cid,
+        ExpireMonth: '',
+        RowSize: '全部',
+        PageNo: '',
+        SortColumn: '',
+        AscDesc: 'A',
+      }),
     }, 4500);
-    detail = detData?.RtData?.QuoteList?.[0] || null;
-  } catch {
-    // Non-fatal: still return level-1 quote
+
+    const list = data?.RtData?.QuoteList || [];
+    const contracts = list.filter(
+      q =>
+        q.SymbolID &&
+        !q.SymbolID.endsWith('-P') &&
+        !q.SymbolID.endsWith('-S') &&
+        !q.SymbolID.includes('/')
+    );
+
+    if (!contracts.length) return null;
+
+    primary = contracts.find(q => parseNum(q.CLastPrice) !== null) || contracts[0];
+    if (contracts.length > 1) {
+      const v0 = parseNum(contracts[0].CTotalVolume) || 0;
+      const v1 = parseNum(contracts[1].CTotalVolume) || 0;
+      if (v1 > v0 * 1.5 && parseNum(contracts[1].CLastPrice) !== null) {
+        primary = contracts[1];
+      }
+    }
+
+    taifexContractCache.set(symbolKey, { symbolId: primary.SymbolID, at: Date.now() });
+
+    try {
+      const detData = await fetchJsonWithTimeout('https://mis.taifex.com.tw/futures/api/getQuoteDetail', {
+        method: 'POST',
+        headers: taifexHeaders,
+        body: JSON.stringify({ SymbolID: [primary.SymbolID] }),
+      }, 3200);
+      detail = detData?.RtData?.QuoteList?.[0] || null;
+    } catch {
+      // Non-fatal: still return level-1 quote
+    }
   }
 
   const src = detail || primary;
@@ -547,7 +571,7 @@ async function fetchNasdaqExtendedQuote(symbol, isEtf = false) {
   const data = await fetchJsonWithTimeout(
     url,
     { headers: { Accept: 'application/json' } },
-    3500
+    2200
   );
   const d = data?.data;
   if (!d?.primaryData) return null;
@@ -572,15 +596,59 @@ async function fetchNasdaqExtendedQuote(symbol, isEtf = false) {
   };
 }
 
-// 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint (+ Nasdaq 23/5 Overnight)
+const US_ETF_HINTS = new Set(['SPY', 'QQQ', 'SOXX', 'SMH', 'VOO', 'VTI', 'IWM', 'DIA', 'TLT', 'GLD', 'SLV', 'TQQQ', 'SQQQ', 'SOXL', 'SOXS', 'NVDU', 'NVDL', 'TSLL']);
+const yahooOvernightBaseCache = new Map();
+const YAHOO_OVERNIGHT_BASE_TTL_MS = 60 * 1000;
+
+// 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint (+ Parallel Nasdaq 23/5 Overnight)
 async function fetchSingleYahooQuote(symbol) {
+  const upper = symbol.toUpperCase();
+  const isTw = upper.endsWith('.TW') || upper.endsWith('.TWO') || upper === '^TWII';
+  const isIndex = upper.startsWith('^');
+  const usSched = (!isTw && !isIndex) ? getUsEasternSchedule() : null;
+
+  // Kick off Nasdaq 23/5 Overnight lookup IN PARALLEL with Yahoo so we never wait sequentially!
+  const nqPromise = usSched?.isOvernightWindow
+    ? fetchNasdaqExtendedQuote(upper, US_ETF_HINTS.has(upper)).catch(() => null)
+    : Promise.resolve(null);
+
+  // Fast path during US Overnight: regular-session OHLC is frozen from 4:00 PM ET, reuse 60s base cache!
+  if (usSched?.isOvernightWindow) {
+    const cachedBase = yahooOvernightBaseCache.get(upper);
+    if (cachedBase && Date.now() - cachedBase.at < YAHOO_OVERNIGHT_BASE_TTL_MS) {
+      const nq = await nqPromise;
+      const baseQ = cachedBase.quote;
+      if (nq?.isLiveExtended && nq.price !== null) {
+        const prevClose = baseQ.regularPrice ?? baseQ.prevClose;
+        const change = nq.change !== null ? nq.change : (prevClose !== null ? +(nq.price - prevClose).toFixed(2) : 0);
+        const changePct = nq.changePct !== null ? nq.changePct : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
+        const nowSec = Math.floor(Date.now() / 1000);
+        return {
+          ...baseQ,
+          source: 'NASDAQ/YAHOO',
+          price: nq.price,
+          prevClose,
+          change,
+          changePct,
+          bid: nq.bid,
+          ask: nq.ask,
+          session: 'NIGHT',
+          sessionLabel: '夜盤中',
+          updatedAt: new Date(nowSec * 1000).toISOString(),
+          updatedAtLabel: fmtTaipeiLabelFromUnix(nowSec),
+        };
+      }
+      return baseQ;
+    }
+  }
+
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
   let lastErr;
 
   for (const host of hosts) {
     try {
       const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?range=1d&interval=5m&includePrePost=true&_=${Date.now()}`;
-      const data = await fetchJsonWithTimeout(url);
+      const data = await fetchJsonWithTimeout(url, {}, 4500);
       const result = data?.chart?.result?.[0];
       if (!result?.meta) throw new Error('Empty Yahoo chart result');
 
@@ -615,10 +683,6 @@ async function fetchSingleYahooQuote(symbol) {
 
       const dayHigh = parseNum(meta.regularMarketDayHigh) ?? price;
       const dayLow = parseNum(meta.regularMarketDayLow) ?? price;
-
-      const upper = symbol.toUpperCase();
-      const isTw = upper.endsWith('.TW') || upper.endsWith('.TWO') || upper === '^TWII';
-      const isIndex = upper.startsWith('^');
       const isEtf = meta.instrumentType === 'ETF' || /^00\d{2,4}[A-Z]?\.TWO?$/.test(upper);
 
       let source = 'YAHOO';
@@ -628,33 +692,7 @@ async function fetchSingleYahooQuote(symbol) {
       let changePct = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
       let dataTs = (useExtended ? latestBarTs : meta.regularMarketTime) || latestBarTs || Math.floor(Date.now() / 1000);
 
-      // 23/5 US Equities Overnight & Daily Maintenance handling (Nasdaq / NYSE Arca / Cboe EDGX)
-      if (!isTw && !isIndex) {
-        const usSched = getUsEasternSchedule();
-        if (usSched.isOvernightWindow && session === 'CLOSED') {
-          try {
-            const nq = await fetchNasdaqExtendedQuote(upper, isEtf);
-            if (nq?.isLiveExtended && nq.price !== null) {
-              session = 'NIGHT';
-              sessionLabel = '夜盤中';
-              source = 'NASDAQ/YAHOO';
-              price = nq.price;
-              prevClose = regularPrice ?? prevClose;
-              change = nq.change !== null ? nq.change : (prevClose !== null ? +(price - prevClose).toFixed(2) : 0);
-              changePct = nq.changePct !== null ? nq.changePct : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
-              bid = nq.bid;
-              ask = nq.ask;
-              dataTs = Math.floor(Date.now() / 1000);
-            }
-          } catch {
-            // Keep Yahoo official regular close fallback
-          }
-        } else if (usSched.isDailyMaintWindow && session === 'CLOSED') {
-          sessionLabel = '休市維護';
-        }
-      }
-
-      return {
+      const baseQuoteObj = {
         symbol,
         name: NAME_MAP.get(upper) || meta.shortName || meta.longName || symbol,
         market: isEtf ? 'ETF' : (isTw ? 'TW' : 'US'),
@@ -676,6 +714,41 @@ async function fetchSingleYahooQuote(symbol) {
         updatedAt: new Date(dataTs * 1000).toISOString(),
         updatedAtLabel: fmtTaipeiLabelFromUnix(dataTs),
       };
+
+      // 23/5 US Equities Overnight & Daily Maintenance handling (Nasdaq / NYSE Arca / Cboe EDGX)
+      if (usSched) {
+        if (usSched.isOvernightWindow && session === 'CLOSED') {
+          yahooOvernightBaseCache.set(upper, { quote: baseQuoteObj, at: Date.now() });
+          let nq = await nqPromise;
+          if (!nq && isEtf && !US_ETF_HINTS.has(upper)) {
+            nq = await fetchNasdaqExtendedQuote(upper, true).catch(() => null);
+          }
+          if (nq?.isLiveExtended && nq.price !== null) {
+            const ovPrev = regularPrice ?? prevClose;
+            const ovChg = nq.change !== null ? nq.change : (ovPrev !== null ? +(nq.price - ovPrev).toFixed(2) : 0);
+            const ovPct = nq.changePct !== null ? nq.changePct : (ovPrev ? +((ovChg / ovPrev) * 100).toFixed(2) : 0);
+            const nowSec = Math.floor(Date.now() / 1000);
+            return {
+              ...baseQuoteObj,
+              source: 'NASDAQ/YAHOO',
+              price: nq.price,
+              prevClose: ovPrev ?? nq.price,
+              change: ovChg,
+              changePct: ovPct,
+              bid: nq.bid,
+              ask: nq.ask,
+              session: 'NIGHT',
+              sessionLabel: '夜盤中',
+              updatedAt: new Date(nowSec * 1000).toISOString(),
+              updatedAtLabel: fmtTaipeiLabelFromUnix(nowSec),
+            };
+          }
+        } else if (usSched.isDailyMaintWindow && session === 'CLOSED') {
+          baseQuoteObj.sessionLabel = '休市維護';
+        }
+      }
+
+      return baseQuoteObj;
     } catch (err) {
       lastErr = err;
     }
@@ -698,15 +771,26 @@ async function fetchYahooQuotes(symbols) {
   return results;
 }
 
+// 2-second in-memory dedup cache so simultaneous quote/perf/financials requests share 1 upstream call
+const quoteMemCache = new Map();
+const QUOTE_MEM_TTL_MS = 2000;
+
 // Unified multi-symbol quote fetcher
 export async function getQuotes(rawSymbols) {
   const unique = [...new Set(rawSymbols.map(s => s.trim()).filter(Boolean))];
+  const now = Date.now();
+  const cachedRes = {};
   const taifexSyms = [];
   const twseSyms = [];
   const yahooSyms = [];
 
   for (const s of unique) {
     const upper = s.toUpperCase();
+    const hit = quoteMemCache.get(upper);
+    if (hit && now - hit.at < QUOTE_MEM_TTL_MS) {
+      cachedRes[upper] = hit.quote;
+      continue;
+    }
     if (TAIFEX_PRODUCTS[upper]) {
       taifexSyms.push(upper);
     } else if (upper.endsWith('.TW') || upper.endsWith('.TWO')) {
@@ -717,12 +801,18 @@ export async function getQuotes(rawSymbols) {
   }
 
   const [taifexRes, twseRes, yahooRes] = await Promise.all([
-    fetchTaifexQuotes(taifexSyms),
-    fetchTwseQuotes(twseSyms),
-    fetchYahooQuotes(yahooSyms),
+    taifexSyms.length ? fetchTaifexQuotes(taifexSyms) : Promise.resolve({}),
+    twseSyms.length ? fetchTwseQuotes(twseSyms) : Promise.resolve({}),
+    yahooSyms.length ? fetchYahooQuotes(yahooSyms) : Promise.resolve({}),
   ]);
 
-  return { ...yahooRes, ...twseRes, ...taifexRes };
+  const fresh = { ...yahooRes, ...twseRes, ...taifexRes };
+  const stampedAt = Date.now();
+  for (const [k, q] of Object.entries(fresh)) {
+    if (q) quoteMemCache.set(k.toUpperCase(), { quote: q, at: stampedAt });
+  }
+
+  return { ...cachedRes, ...fresh };
 }
 
 // Convert TAIFEX 1-minute ticks to OHLCV bars and aggregate to requested interval
