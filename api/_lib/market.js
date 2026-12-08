@@ -509,7 +509,70 @@ function resolveYahooSessionAndBase(meta, timestamps, closes) {
   };
 }
 
-// 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint
+// DST-aware US Eastern Time schedule for the 23/5 US Equities Trading regime
+// (Effective Dec 6, 2026: Nasdaq / NYSE Arca / Cboe EDGX / MEMX / 24X)
+// - Overnight (Night): Sun–Thu 21:00 – next day 04:00 ET (Taiwan winter 10:00–17:00)
+// - Pre-Market:        Mon–Fri 04:00 – 09:30 ET          (Taiwan winter 17:00–22:30)
+// - Regular:           Mon–Fri 09:30 – 16:00 ET          (Taiwan winter 22:30–05:00)
+// - Post-Market:       Mon–Fri 16:00 – 20:00 ET          (Taiwan winter 05:00–09:00)
+// - Daily Pause:       Mon–Thu 20:00 – 21:00 ET          (Taiwan winter 09:00–10:00)
+function getUsEasternSchedule(nowMs = Date.now()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(nowMs));
+  const map = {};
+  for (const p of parts) map[p.type] = p.value;
+  const dowMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const dow = dowMap[map.weekday] ?? 0;
+  const hour = Number(map.hour) % 24;
+  const minute = Number(map.minute) || 0;
+  const hm = hour * 100 + minute;
+
+  const isOvernightWindow =
+    (dow === 0 && hm >= 2100) ||
+    (dow >= 1 && dow <= 4 && (hm >= 2100 || hm < 400)) ||
+    (dow === 5 && hm < 400);
+  const isDailyMaintWindow = dow >= 1 && dow <= 4 && hm >= 2000 && hm < 2100;
+
+  return { dow, hm, isOvernightWindow, isDailyMaintWindow };
+}
+
+async function fetchNasdaqExtendedQuote(symbol, isEtf = false) {
+  const cls = isEtf ? 'etf' : 'stocks';
+  const url = `https://api.nasdaq.com/api/quote/${encodeURIComponent(symbol)}/info?assetclass=${cls}`;
+  const data = await fetchJsonWithTimeout(
+    url,
+    { headers: { Accept: 'application/json' } },
+    3500
+  );
+  const d = data?.data;
+  if (!d?.primaryData) return null;
+
+  const status = String(d.marketStatus || '');
+  const isLiveExtended = /global|overnight|extended|pre|after|open/i.test(status) && !/^closed$/i.test(status);
+  const p = d.primaryData;
+  const price = parseNum(String(p.lastSalePrice || '').replace(/[$,]/g, ''));
+  const change = parseNum(String(p.netChange || '').replace(/[$,+]/g, ''));
+  const changePct = parseNum(String(p.percentageChange || '').replace(/[%,+]/g, ''));
+  const bid = parseNum(String(p.bidPrice || '').replace(/[$,]/g, ''));
+  const ask = parseNum(String(p.askPrice || '').replace(/[$,]/g, ''));
+
+  return {
+    marketStatus: status,
+    isLiveExtended,
+    price: price !== null ? +price.toFixed(2) : null,
+    change: change !== null ? +change.toFixed(2) : null,
+    changePct: changePct !== null ? +changePct.toFixed(2) : null,
+    bid: bid !== null ? +bid.toFixed(2) : null,
+    ask: ask !== null ? +ask.toFixed(2) : null,
+  };
+}
+
+// 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint (+ Nasdaq 23/5 Overnight)
 async function fetchSingleYahooQuote(symbol) {
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
   let lastErr;
@@ -527,7 +590,7 @@ async function fetchSingleYahooQuote(symbol) {
       const closes = quote0.close || [];
       const opens = quote0.open || [];
       const resolved = resolveYahooSessionAndBase(meta, timestamps, closes);
-      const { session, sessionLabel, price, regularPrice, prevClose, useExtended, latestBarTs, regularOpenedToday } = resolved;
+      let { session, sessionLabel, price, regularPrice, prevClose, useExtended, latestBarTs, regularOpenedToday } = resolved;
 
       if (price === null) throw new Error('No price available');
 
@@ -553,19 +616,49 @@ async function fetchSingleYahooQuote(symbol) {
       const dayHigh = parseNum(meta.regularMarketDayHigh) ?? price;
       const dayLow = parseNum(meta.regularMarketDayLow) ?? price;
 
-      const change = prevClose !== null ? +(price - prevClose).toFixed(2) : 0;
-      const changePct = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
-
       const upper = symbol.toUpperCase();
       const isTw = upper.endsWith('.TW') || upper.endsWith('.TWO') || upper === '^TWII';
+      const isIndex = upper.startsWith('^');
       const isEtf = meta.instrumentType === 'ETF' || /^00\d{2,4}[A-Z]?\.TWO?$/.test(upper);
-      const dataTs = (useExtended ? latestBarTs : meta.regularMarketTime) || latestBarTs || Math.floor(Date.now() / 1000);
+
+      let source = 'YAHOO';
+      let bid = null;
+      let ask = null;
+      let change = prevClose !== null ? +(price - prevClose).toFixed(2) : 0;
+      let changePct = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
+      let dataTs = (useExtended ? latestBarTs : meta.regularMarketTime) || latestBarTs || Math.floor(Date.now() / 1000);
+
+      // 23/5 US Equities Overnight & Daily Maintenance handling (Nasdaq / NYSE Arca / Cboe EDGX)
+      if (!isTw && !isIndex) {
+        const usSched = getUsEasternSchedule();
+        if (usSched.isOvernightWindow && session === 'CLOSED') {
+          try {
+            const nq = await fetchNasdaqExtendedQuote(upper, isEtf);
+            if (nq?.isLiveExtended && nq.price !== null) {
+              session = 'NIGHT';
+              sessionLabel = '夜盤中';
+              source = 'NASDAQ/YAHOO';
+              price = nq.price;
+              prevClose = regularPrice ?? prevClose;
+              change = nq.change !== null ? nq.change : (prevClose !== null ? +(price - prevClose).toFixed(2) : 0);
+              changePct = nq.changePct !== null ? nq.changePct : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
+              bid = nq.bid;
+              ask = nq.ask;
+              dataTs = Math.floor(Date.now() / 1000);
+            }
+          } catch {
+            // Keep Yahoo official regular close fallback
+          }
+        } else if (usSched.isDailyMaintWindow && session === 'CLOSED') {
+          sessionLabel = '休市維護';
+        }
+      }
 
       return {
         symbol,
         name: NAME_MAP.get(upper) || meta.shortName || meta.longName || symbol,
         market: isEtf ? 'ETF' : (isTw ? 'TW' : 'US'),
-        source: 'YAHOO',
+        source,
         currency: meta.currency || (isTw ? 'TWD' : 'USD'),
         price,
         regularPrice: regularPrice ?? price,
@@ -576,8 +669,8 @@ async function fetchSingleYahooQuote(symbol) {
         high: +Number(dayHigh).toFixed(2),
         low: +Number(dayLow).toFixed(2),
         volume: parseNum(meta.regularMarketVolume) ?? 0,
-        bid: null,
-        ask: null,
+        bid,
+        ask,
         session,
         sessionLabel,
         updatedAt: new Date(dataTs * 1000).toISOString(),
