@@ -1321,6 +1321,7 @@ function mountShell() {
                         <div class="perf-hover-readout" id="perf-hover-readout">載入漲幅走勢中...</div>
                         <div class="perf-extremes" id="perf-extremes"></div>
                       </div>
+                      <div class="perf-vol-strip mono" id="perf-vol-strip"></div>
                       <div id="chart-perf"></div>
                     </div>
                   </div>
@@ -2860,13 +2861,19 @@ function renderPerfReadout(point) {
   }
 
   const label = PERF_RANGES.find(r => r.id === state.perfRange)?.label || '區間漲幅';
+  const lastPt = period.points[period.points.length - 1];
   const p = point || {
     time: '最新',
     pct: period.changePct,
     price: period.lastPrice,
     change: period.change,
+    volume: lastPt?.volume ?? null,
+    side: lastPt?.side ?? null,
   };
   const d = dirClass(p.pct);
+  const unit = period.volUnit || '';
+  const volSideTxt = p.side === 'sell' ? '賣量' : '買量';
+  const volSideCls = p.side === 'sell' ? 'down' : 'up';
 
   el.innerHTML = `
     <span style="color:var(--accent);font-weight:700">${escHtml(label)}</span>
@@ -2874,6 +2881,7 @@ function renderPerfReadout(point) {
     <span>股價 <b>${fmtPrice(p.price)}</b></span>
     <span>漲幅 <b class="text-${d}">${fmtSigned(p.pct, '%')}</b></span>
     ${p.change != null ? `<span>漲跌 <b class="text-${d}">${fmtSigned(p.change)}</b></span>` : ''}
+    ${p.volume != null && p.volume > 0 ? `<span>${volSideTxt} <b class="text-${volSideCls}">${fmtVol(p.volume)}${escHtml(unit)}</b></span>` : ''}
   `;
 }
 
@@ -2881,6 +2889,7 @@ function renderPerfPanel() {
   const cardsEl = document.getElementById('perf-cards-grid');
   const noteEl = document.getElementById('perf-note');
   const extremesEl = document.getElementById('perf-extremes');
+  const volStripEl = document.getElementById('perf-vol-strip');
   if (!cardsEl) return;
 
   const periods = state.perfData?.periods || {};
@@ -2929,6 +2938,29 @@ function renderPerfPanel() {
       `;
     } else {
       extremesEl.innerHTML = '';
+    }
+  }
+
+  if (volStripEl) {
+    if (activePeriod && activePeriod.totalVol > 0) {
+      const unit = activePeriod.volUnit || '';
+      const net = activePeriod.netVol || 0;
+      const netSign = net > 0 ? '+' : (net < 0 ? '-' : '');
+      volStripEl.style.display = '';
+      volStripEl.innerHTML = `
+        <div class="perf-vol-labels">
+          <span class="text-up">▲ 買進量 <b>${fmtVol(activePeriod.buyVol)}</b> ${escHtml(unit)} (${activePeriod.buyPct}%)</span>
+          <span class="perf-vol-net text-${dirClass(net)}">淨量 ${netSign}${fmtVol(Math.abs(net))}${escHtml(unit)}</span>
+          <span class="text-down">(${activePeriod.sellPct}%) <b>${fmtVol(activePeriod.sellVol)}</b> ${escHtml(unit)} 賣出量 ▼</span>
+        </div>
+        <div class="perf-vol-bar">
+          <div class="perf-vol-buy" style="width:${activePeriod.buyPct}%"></div>
+          <div class="perf-vol-sell" style="width:${activePeriod.sellPct}%"></div>
+        </div>
+      `;
+    } else {
+      volStripEl.style.display = 'none';
+      volStripEl.innerHTML = '';
     }
   }
 

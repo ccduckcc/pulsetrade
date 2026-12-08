@@ -4791,6 +4791,63 @@ html, body {
   }
 }
 
+/* =====================================================================
+   v8 Performance Panel Buy/Sell Volume Strip (漲幅面板 買進/賣出成交量)
+   ===================================================================== */
+.perf-vol-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.09);
+  background: rgba(11, 14, 20, 0.45);
+}
+
+.perf-vol-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: clamp(11px, 2.9vw, 12.5px);
+  font-weight: 600;
+}
+
+.perf-vol-net {
+  font-weight: 700;
+}
+
+.perf-vol-bar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.perf-vol-buy {
+  background: var(--up);
+  transition: width 0.25s ease;
+}
+
+.perf-vol-sell {
+  background: var(--down);
+  transition: width 0.25s ease;
+}
+
+@media (max-width: 960px) {
+  .perf-vol-strip {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .perf-vol-net {
+    display: none;
+  }
+}
+
+
 
 
 

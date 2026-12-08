@@ -1,6 +1,7 @@
 import {
   createChart,
   BaselineSeries,
+  HistogramSeries,
   LineStyle,
   CrosshairMode,
 } from 'lightweight-charts';
@@ -22,7 +23,8 @@ export class PerformanceChart {
     this.onCrosshair = onCrosshair;
     this.colorMode = 'tw';
     this.rangeKey = '1d';
-    this.priceByTime = new Map();
+    this.metaByTime = new Map();
+    this.lastPeriodData = null;
     this.basePrice = null;
 
     this._init();
@@ -38,6 +40,8 @@ export class PerformanceChart {
       downLine: isTw ? '#10B981' : '#EF4444',
       downTop: isTw ? 'rgba(16, 185, 129, 0.02)' : 'rgba(239, 68, 68, 0.02)',
       downBottom: isTw ? 'rgba(16, 185, 129, 0.30)' : 'rgba(239, 68, 68, 0.30)',
+      buyVol: isTw ? 'rgba(239, 68, 68, 0.55)' : 'rgba(16, 185, 129, 0.55)',
+      sellVol: isTw ? 'rgba(16, 185, 129, 0.55)' : 'rgba(239, 68, 68, 0.55)',
     };
   }
 
@@ -63,7 +67,7 @@ export class PerformanceChart {
       },
       rightPriceScale: {
         borderColor: 'rgba(148, 163, 184, 0.16)',
-        scaleMargins: { top: 0.12, bottom: 0.12 },
+        scaleMargins: { top: 0.08, bottom: 0.26 },
       },
       timeScale: {
         borderColor: 'rgba(148, 163, 184, 0.14)',
@@ -107,6 +111,18 @@ export class PerformanceChart {
       title: '0%',
     });
 
+    // Bottom Buy/Sell Volume Histogram overlay (colored by TW/US mode)
+    this.volSeries = this.chart.addSeries(HistogramSeries, {
+      priceScaleId: 'perf_vol',
+      priceFormat: { type: 'volume' },
+      lastValueVisible: false,
+      priceLineVisible: false,
+    });
+    this.chart.priceScale('perf_vol').applyOptions({
+      scaleMargins: { top: 0.78, bottom: 0 },
+      visible: false,
+    });
+
     this.chart.subscribeCrosshairMove(param => {
       if (!this.onCrosshair) return;
       if (!param.time || !param.seriesData) {
@@ -115,12 +131,15 @@ export class PerformanceChart {
       }
       const pt = param.seriesData.get(this.series);
       if (pt && pt.value !== undefined) {
-        const price = this.priceByTime.get(param.time) ?? null;
+        const meta = this.metaByTime.get(param.time) || {};
+        const price = meta.price ?? null;
         this.onCrosshair({
           time: formatTaipeiTime(param.time, this.rangeKey === '1d' ? '1d' : '5d'),
           pct: pt.value,
           price,
           change: price != null && this.basePrice != null ? +(price - this.basePrice).toFixed(2) : null,
+          volume: meta.volume ?? null,
+          side: meta.side ?? null,
         });
       }
     });
@@ -142,7 +161,7 @@ export class PerformanceChart {
     const vw = window.innerWidth;
     const vh = window.innerHeight || 700;
     const h = vw <= 960
-      ? Math.max(190, Math.min(310, Math.round(vh * 0.36)))
+      ? Math.max(190, Math.min(300, Math.round(vh * 0.34)))
       : Math.max(300, Math.min(400, Math.round(vh * 0.42)));
     this.chart.applyOptions({
       width: w,
@@ -167,19 +186,34 @@ export class PerformanceChart {
       bottomFillColor1: pal.downTop,
       bottomFillColor2: pal.downBottom,
     });
+    if (this.lastPeriodData) {
+      this._applyVolumeSeries(this.lastPeriodData);
+    }
+  }
+
+  _applyVolumeSeries(periodData) {
+    const pal = this._palette();
+    const volBars = (periodData?.points || []).map(p => ({
+      time: p.time,
+      value: Math.max(0, Number(p.volume || 0)),
+      color: p.side === 'sell' ? pal.sellVol : pal.buyVol,
+    }));
+    this.volSeries.setData(volBars);
   }
 
   setPeriodData(periodData, rangeKey) {
     this.rangeKey = rangeKey;
-    this.priceByTime.clear();
+    this.lastPeriodData = periodData;
+    this.metaByTime.clear();
     this.basePrice = periodData?.basePrice ?? null;
 
     const points = (periodData?.points || []).map(p => {
-      this.priceByTime.set(p.time, p.price);
+      this.metaByTime.set(p.time, { price: p.price, volume: p.volume, side: p.side });
       return { time: p.time, value: p.value };
     });
 
     this.series.setData(points);
+    this._applyVolumeSeries(periodData);
     this.resize();
     this.chart.timeScale().fitContent();
     requestAnimationFrame(() => this.chart.timeScale().fitContent());
