@@ -235,15 +235,19 @@ function fmtVol(v) {
 
 function fmtRelTime(ts) {
   if (!ts) return '';
-  const diffMin = Math.floor((Date.now() - ts) / 60000);
-  if (diffMin < 1) return '剛剛';
-  if (diffMin < 60) return `${diffMin} 分鐘前`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} 小時前`;
-  const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 14) return `${diffDay} 天前`;
   const d = new Date(ts);
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  if (!Number.isFinite(d.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  const md = `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return `剛剛 · ${hm}`;
+  if (diffMin < 60) return `${diffMin} 分鐘前 · ${hm}`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} 小時前 · ${md} ${hm}`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay} 天前 · ${md}`;
+  return `${d.getFullYear()}/${md}`;
 }
 
 function dirClass(v) {
@@ -3739,7 +3743,7 @@ function renderEarningsPanel() {
     </div>
   `;
 
-  document.getElementById('btn-reload-earnings')?.addEventListener('click', () => fetchEarnings());
+  document.getElementById('btn-reload-earnings')?.addEventListener('click', () => fetchEarnings(state.activeSymbol, true));
 }
 
 // Sub-Tab 4: News Links & Major Price-Impacting Events
@@ -3833,7 +3837,7 @@ function renderNewsPanel() {
     </div>
   `;
 
-  document.getElementById('btn-reload-news')?.addEventListener('click', () => fetchNews());
+  document.getElementById('btn-reload-news')?.addEventListener('click', () => fetchNews(state.activeSymbol, true));
 }
 
 // =========================================================================

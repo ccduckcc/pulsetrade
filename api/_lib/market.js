@@ -1351,120 +1351,353 @@ function classifyHeadline(title) {
   return null;
 }
 
+// Block user-forum / discussion-board / SEO spam sources that re-index old threads with fresh dates
+const NOISY_NEWS_SOURCE_RE = /討論牆|股市爆料同學會|爆料同學會|Dcard|Mobile01|PTT|TOP1markets|討論區|理財寶討論/i;
+
+const US_NEWS_ALIASES = {
+  NVDA: ['nvidia', 'nvda', '輝達'],
+  AAPL: ['apple', 'aapl', '蘋果'],
+  TSLA: ['tesla', 'tsla', '特斯拉'],
+  TSM: ['tsm', 'tsmc', '台積電', '台積adr', '台積電adr'],
+  SNDK: ['sandisk', 'sndk', '聖碟', '晟碟'],
+  AMD: ['amd', '超微'],
+  MSFT: ['microsoft', 'msft', '微軟'],
+  META: ['meta', '臉書', 'facebook'],
+  AMZN: ['amazon', 'amzn', '亞馬遜'],
+  GOOGL: ['google', 'alphabet', 'googl', '谷歌'],
+  GOOG: ['google', 'alphabet', 'goog', '谷歌'],
+  INTC: ['intel', 'intc', '英特爾'],
+  AVGO: ['broadcom', 'avgo', '博通'],
+  MU: ['micron', 'mu', '美光'],
+  PLTR: ['palantir', 'pltr'],
+  ARM: ['arm', '安謀'],
+  ASML: ['asml', '艾司摩爾'],
+  SPY: ['spy', 's&p', '標普', '美股'],
+  QQQ: ['qqq', 'nasdaq', '那斯達克', '那指', '美股'],
+  SOXX: ['soxx', '費半', '半導體', 'semiconductor'],
+  SMH: ['smh', '費半', '半導體', 'semiconductor'],
+};
+
+function stripCdata(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .trim();
+}
+
+function normalizeNewsTitleKey(title) {
+  return String(title || '')
+    .replace(/【[^】]{1,20}】/g, '')
+    .replace(/〈[^〉]{1,20}〉/g, '')
+    .replace(/《[^》]{1,20}》/g, '')
+    .replace(/[\s\-_|｜：:「」『』()（）\[\],，.。!！?？/]/g, '')
+    .toLowerCase()
+    .slice(0, 22);
+}
+
+function isNoisyNewsItem(title, source) {
+  return NOISY_NEWS_SOURCE_RE.test(title || '') || NOISY_NEWS_SOURCE_RE.test(source || '');
+}
+
+function isMarketWideSymbol(upper) {
+  return (
+    upper.startsWith('TXF:') ||
+    upper.startsWith('MXF:') ||
+    upper.startsWith('TMF:') ||
+    upper.startsWith('EXF:') ||
+    upper.startsWith('^')
+  );
+}
+
+function buildRelevanceTokens(symbol, name) {
+  const upper = symbol.toUpperCase();
+  const cleanCode = upper.replace(/\.TWO?$/, '');
+  const tokens = new Set();
+  if (cleanCode.length >= 2) tokens.add(cleanCode.toLowerCase());
+
+  const resolvedName = (name || NAME_MAP.get(upper) || twseNameCache.get(upper) || twDirCache.bySymbol.get(upper) || '').trim();
+  if (resolvedName && resolvedName.toUpperCase() !== upper) {
+    // Extract Chinese name segments (e.g. "NVIDIA 輝達" -> "輝達", "台積電 ADR" -> "台積電")
+    const zhMatches = resolvedName.match(/[\u4e00-\u9fff]{2,}/g) || [];
+    for (const z of zhMatches) {
+      if (z !== '股份有限公司' && z !== '科技' && z !== '電子') tokens.add(z.toLowerCase());
+    }
+    // Extract primary English brand word (e.g. "Sandisk Corporation" -> "sandisk")
+    const enMatches = resolvedName.match(/[A-Za-z]{3,}/g) || [];
+    for (const w of enMatches) {
+      const lw = w.toLowerCase();
+      if (!['corp', 'corporation', 'inc', 'ltd', 'limited', 'adr', 'company', 'holdings', 'group', 'tech', 'technologies', 'electronics', 'semiconductor', 'engineering', 'microelectronics'].includes(lw)) {
+        tokens.add(lw);
+      }
+    }
+  }
+
+  for (const alias of US_NEWS_ALIASES[cleanCode] || []) {
+    tokens.add(alias.toLowerCase());
+  }
+  return Array.from(tokens);
+}
+
+function titleMatchesSymbol(title, tokens) {
+  if (!tokens.length) return true;
+  const low = String(title || '').toLowerCase();
+  return tokens.some(tok => {
+    if (/^[a-z0-9]{2,4}$/.test(tok)) {
+      // Short alphanumeric ticker/code: avoid matching inside unrelated words/numbers
+      const re = new RegExp(`(^|[^a-z0-9])${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i');
+      return re.test(low);
+    }
+    return low.includes(tok);
+  });
+}
+
 function buildNewsQuery(symbol, name) {
   const upper = symbol.toUpperCase();
   if (upper.startsWith('TXF:') || upper.startsWith('MXF:') || upper.startsWith('TMF:')) {
-    return '台指期 夜盤 OR 台股 OR 美股 費半';
+    return '(台指期 OR 台股 OR 費半) (夜盤 OR 盤中 OR 開盤 OR 收盤) when:7d';
   }
   if (upper.startsWith('EXF:')) {
-    return '電子期 台股 電子股 半導體';
+    return '(電子期 OR 台股電子股 OR 半導體) (盤中 OR 收盤 OR 股價) when:7d';
   }
-  if (upper === '^TWII') return '台股 加權指數 大盤';
-  if (upper === '^SOX') return '費城半導體 指數 美股 半導體';
-  if (upper === '^IXIC') return '那斯達克 美股 科技股';
-  if (upper === '^GSPC') return '標普500 美股 聯準會';
+  if (upper === '^TWII') return '(台股 OR 加權指數 OR 大盤) (盤中 OR 收盤 OR 外資) when:7d';
+  if (upper === '^SOX') return '(費城半導體 OR 費半) (美股 OR 半導體 OR 指數) when:7d';
+  if (upper === '^IXIC') return '(那斯達克 OR 那指) (美股 OR 科技股) when:7d';
+  if (upper === '^GSPC') return '(標普500 OR S&P500) (美股 OR 聯準會) when:7d';
 
   const cleanCode = upper.replace(/\.TWO?$/, '');
-  const cleanName = (name || NAME_MAP.get(upper) || '').replace(/\s+/g, ' ').trim();
+  const cleanName = (name || NAME_MAP.get(upper) || twseNameCache.get(upper) || twDirCache.bySymbol.get(upper) || '').replace(/\s+/g, ' ').trim();
   if (upper.endsWith('.TW') || upper.endsWith('.TWO')) {
-    return cleanName && cleanName !== upper
-      ? `${cleanName} ${cleanCode} 股價 OR 財報 OR 除息 OR 法說`
-      : `${cleanCode} 台股 股價`;
+    return cleanName && cleanName !== upper && /[\u4e00-\u9fff]/.test(cleanName)
+      ? `("${cleanName}" OR "${cleanCode}") (股價 OR 營收 OR 財報 OR 除息 OR 法說 OR 盤中) when:14d`
+      : `"${cleanCode}" (台股 OR 營收 OR 股價 OR 財報) when:14d`;
   }
-  return cleanName && cleanName !== upper
-    ? `${cleanName} ${cleanCode} 股價 OR 財報`
-    : `${cleanCode} stock earnings OR price`;
+  const enBrand = cleanName.split(/\s+/).find(w => /^[A-Za-z]{3,}$/.test(w) && !/^(corp|inc|ltd|adr)$/i.test(w));
+  const zhBrand = (cleanName.match(/[\u4e00-\u9fff]{2,}/) || [])[0];
+  const terms = [...new Set([zhBrand, enBrand, cleanCode].filter(Boolean))];
+  const subject = terms.map(t => `"${t}"`).join(' OR ');
+  return `(${subject}) (股價 OR 財報 OR 營收 OR stock OR earnings) when:14d`;
+}
+
+// Authoritative Source A: 鉅亨網 Anue 官方個股 / 分類即時新聞 API (strictly chronological)
+async function fetchCnyesNews(symbol) {
+  const upper = symbol.toUpperCase();
+  let url = '';
+  if (upper.startsWith('TXF:') || upper.startsWith('MXF:') || upper.startsWith('TMF:') || upper.startsWith('EXF:') || upper === '^TWII') {
+    url = 'https://api.cnyes.com/media/api/v1/newslist/category/tw_stock?limit=16';
+  } else if (upper === '^SOX' || upper === '^IXIC' || upper === '^GSPC') {
+    url = 'https://api.cnyes.com/media/api/v1/newslist/category/us_stock?limit=16';
+  } else if (upper.endsWith('.TW') || upper.endsWith('.TWO')) {
+    const code = upper.replace(/\.TWO?$/, '');
+    url = `https://api.cnyes.com/media/api/v1/newslist/${encodeURIComponent(`TWS:${code}:STOCK`)}/symbolNews?limit=15`;
+  } else if (!upper.startsWith('^') && !upper.includes('=')) {
+    url = `https://api.cnyes.com/media/api/v1/newslist/${encodeURIComponent(`USS:${upper}:STOCK`)}/symbolNews?limit=15`;
+  }
+  if (!url) return [];
+
+  const data = await fetchJsonWithTimeout(url, {}, 4200);
+  const rows = data?.items?.data || [];
+  const out = [];
+  for (const row of rows) {
+    const title = decodeXmlEntities(row.title || '');
+    const pubSec = Number(row.publishAt);
+    if (!title || !Number.isFinite(pubSec) || pubSec <= 0) continue;
+    const ts = pubSec * 1000;
+    const link = row.newsId ? `https://news.cnyes.com/news/id/${row.newsId}` : '';
+    if (!link) continue;
+    out.push({
+      title,
+      link,
+      source: '鉅亨網 Anue',
+      publishedAt: new Date(ts).toISOString(),
+      timestamp: ts,
+      trustedSymbolTagged: false, // Still verify title relevance for stock-specific feeds
+    });
+  }
+  return out;
+}
+
+// Authoritative Source B: Yahoo 奇摩股市官方個股新聞與重大訊息 RSS (TW stocks/ETFs)
+async function fetchYahooTwStockRss(symbol) {
+  const upper = symbol.toUpperCase();
+  if (!upper.endsWith('.TW') && !upper.endsWith('.TWO')) return [];
+  const url = `https://tw.stock.yahoo.com/rss?s=${encodeURIComponent(upper)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4200);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': UA } });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const out = [];
+    const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+    let match;
+    while ((match = itemRegex.exec(xml)) !== null) {
+      const block = match[1];
+      const title = decodeXmlEntities(stripCdata((block.match(/<title>([\s\S]*?)<\/title>/) || [])[1]));
+      const link = decodeXmlEntities(stripCdata((block.match(/<link>([\s\S]*?)<\/link>/) || [])[1]));
+      const pubDate = decodeXmlEntities(stripCdata((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]));
+      if (!title || !link || !pubDate) continue;
+      const ts = Date.parse(pubDate);
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      const isMops = title.startsWith('【公告】');
+      out.push({
+        title,
+        link,
+        source: isMops ? '公開資訊觀測站' : 'Yahoo奇摩股市',
+        publishedAt: new Date(ts).toISOString(),
+        timestamp: ts,
+        trustedSymbolTagged: isMops,
+      });
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Authoritative Source C: Yahoo Finance Breaking News (US stocks/ETFs)
+async function fetchYahooFinanceNews(symbol) {
+  const upper = symbol.toUpperCase();
+  if (upper.endsWith('.TW') || upper.endsWith('.TWO') || upper.includes(':')) return [];
+  const yUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(upper)}&quotesCount=0&newsCount=10`;
+  const yData = await fetchJsonWithTimeout(yUrl, {}, 4200);
+  const out = [];
+  for (const item of yData?.news || []) {
+    if (!item.title || !item.link || !item.providerPublishTime) continue;
+    const ts = Number(item.providerPublishTime) * 1000;
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    out.push({
+      title: String(item.title).trim(),
+      link: item.link,
+      source: item.publisher || 'Yahoo Finance',
+      publishedAt: new Date(ts).toISOString(),
+      timestamp: ts,
+      trustedSymbolTagged: false,
+    });
+  }
+  return out;
+}
+
+// Supplementary Source D: Google News RSS with date window & FULL XML scan (never truncate before sorting by date!)
+async function fetchGoogleNewsRss(query, timeoutMs = 4800) {
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rssUrl, { signal: controller.signal, headers: { 'User-Agent': UA } });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const out = [];
+    const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+    let match;
+    while ((match = itemRegex.exec(xml)) !== null) {
+      const block = match[1];
+      const rawTitle = decodeXmlEntities(stripCdata((block.match(/<title>([\s\S]*?)<\/title>/) || [])[1]));
+      const link = decodeXmlEntities(stripCdata((block.match(/<link>([\s\S]*?)<\/link>/) || [])[1]));
+      const pubDate = decodeXmlEntities(stripCdata((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]));
+      const sourceTag = decodeXmlEntities(stripCdata((block.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1]));
+      if (!rawTitle || !link || !pubDate) continue;
+      const ts = Date.parse(pubDate);
+      // Never fake Date.now() when pubDate is missing/unparseable
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      const dashIdx = rawTitle.lastIndexOf(' - ');
+      const title = dashIdx > 8 ? rawTitle.slice(0, dashIdx).trim() : rawTitle;
+      const source = sourceTag || (dashIdx > 8 ? rawTitle.slice(dashIdx + 3).trim() : '財經新聞');
+      out.push({
+        title,
+        link,
+        source,
+        publishedAt: new Date(ts).toISOString(),
+        timestamp: ts,
+        trustedSymbolTagged: false,
+      });
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function getNewsAndEvents(symbol, name = '') {
+  const upper = symbol.toUpperCase();
   const query = buildNewsQuery(symbol, name);
-  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+  const marketWide = isMarketWideSymbol(upper);
+  const tokens = marketWide ? [] : buildRelevanceTokens(symbol, name);
 
-  const news = [];
-  const seenTitles = new Set();
+  // Fetch all authoritative sources in parallel
+  const [cnyesRes, yahooTwRes, yahooUsRes, googleRes] = await Promise.allSettled([
+    fetchCnyesNews(upper),
+    fetchYahooTwStockRss(upper),
+    fetchYahooFinanceNews(upper),
+    fetchGoogleNewsRss(query),
+  ]);
 
-  // 1. Google News RSS (Traditional Chinese)
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
-    const res = await fetch(rssUrl, {
-      signal: controller.signal,
-      headers: { 'User-Agent': UA },
-    });
-    clearTimeout(timer);
+  const rawPool = [
+    ...(cnyesRes.status === 'fulfilled' ? cnyesRes.value : []),
+    ...(yahooTwRes.status === 'fulfilled' ? yahooTwRes.value : []),
+    ...(yahooUsRes.status === 'fulfilled' ? yahooUsRes.value : []),
+    ...(googleRes.status === 'fulfilled' ? googleRes.value : []),
+  ];
 
-    if (res.ok) {
-      const xml = await res.text();
-      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
-      let match;
-      while ((match = itemRegex.exec(xml)) !== null && news.length < 18) {
-        const block = match[1];
-        const rawTitle = decodeXmlEntities((block.match(/<title>([\s\S]*?)<\/title>/) || [])[1]);
-        const link = decodeXmlEntities((block.match(/<link>([\s\S]*?)<\/link>/) || [])[1]);
-        const pubDate = decodeXmlEntities((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]);
-        const sourceTag = decodeXmlEntities((block.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1]);
+  const nowMs = Date.now();
+  const MAX_FUTURE_SKEW_MS = 60 * 60 * 1000;
+  const FRESH_30D_MS = 30 * 24 * 3600 * 1000;
+  const FALLBACK_90D_MS = 90 * 24 * 3600 * 1000;
+  const MAJOR_EVENT_72H_MS = 72 * 3600 * 1000;
 
-        if (!rawTitle || !link) continue;
-        // Strip trailing " - SourceName" from Google News titles
-        const dashIdx = rawTitle.lastIndexOf(' - ');
-        const title = dashIdx > 8 ? rawTitle.slice(0, dashIdx).trim() : rawTitle;
-        const source = sourceTag || (dashIdx > 8 ? rawTitle.slice(dashIdx + 3).trim() : '財經新聞');
+  // Sort ALL candidates strictly by publish time descending BEFORE deduplicating
+  rawPool.sort((a, b) => b.timestamp - a.timestamp);
 
-        const key = title.slice(0, 24);
-        if (seenTitles.has(key)) continue;
-        seenTitles.add(key);
+  const seenKeys = new Set();
+  const freshItems = [];
+  const olderItems = [];
 
-        const ts = pubDate ? Date.parse(pubDate) : Date.now();
-        const eventMeta = classifyHeadline(title);
+  for (const item of rawPool) {
+    if (!item.title || !item.link) continue;
+    if (item.timestamp > nowMs + MAX_FUTURE_SKEW_MS) continue;
+    const ageMs = nowMs - item.timestamp;
+    if (ageMs > FALLBACK_90D_MS) continue;
+    if (isNoisyNewsItem(item.title, item.source)) continue;
 
-        news.push({
-          title,
-          link,
-          source,
-          publishedAt: Number.isFinite(ts) ? new Date(ts).toISOString() : new Date().toISOString(),
-          timestamp: Number.isFinite(ts) ? ts : Date.now(),
-          event: eventMeta,
-        });
-      }
+    // For individual stocks, keep only articles actually about this company/ticker (or official MOPS announcements)
+    if (!marketWide && !item.trustedSymbolTagged && !titleMatchesSymbol(item.title, tokens)) {
+      continue;
     }
-  } catch (err) {
-    console.warn('[NEWS] Google RSS failed:', err.message);
-  }
 
-  // 2. Supplement with Yahoo Finance News for US stocks if few results
-  if (news.length < 6 && !symbol.includes(':')) {
-    try {
-      const yUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=0&newsCount=6`;
-      const yData = await fetchJsonWithTimeout(yUrl, {}, 4500);
-      for (const item of yData?.news || []) {
-        if (!item.title || !item.link) continue;
-        const key = item.title.slice(0, 24);
-        if (seenTitles.has(key)) continue;
-        seenTitles.add(key);
-        const ts = item.providerPublishTime ? item.providerPublishTime * 1000 : Date.now();
-        news.push({
-          title: item.title,
-          link: item.link,
-          source: item.publisher || 'Yahoo Finance',
-          publishedAt: new Date(ts).toISOString(),
-          timestamp: ts,
-          event: classifyHeadline(item.title),
-        });
-      }
-    } catch {
-      // Ignore supplementary failure
+    const key = normalizeNewsTitleKey(item.title);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const enriched = {
+      title: item.title,
+      link: item.link,
+      source: item.source,
+      publishedAt: item.publishedAt,
+      timestamp: item.timestamp,
+      event: classifyHeadline(item.title),
+    };
+
+    if (ageMs <= FRESH_30D_MS) {
+      freshItems.push(enriched);
+    } else {
+      olderItems.push(enriched);
     }
   }
 
-  news.sort((a, b) => b.timestamp - a.timestamp);
-  const majorEvents = news.filter(n => n.event !== null).slice(0, 8);
+  // Prefer news within the last 30 days; only pad with 31-90d items if fewer than 4 recent stories exist
+  const finalNews = freshItems.length >= 4
+    ? freshItems.slice(0, 16)
+    : [...freshItems, ...olderItems].slice(0, 16);
+
+  // Only surface articles from the last 72 hours as breaking "Major Price-Impacting Events"
+  const majorEvents = finalNews
+    .filter(n => n.event !== null && (nowMs - n.timestamp) <= MAJOR_EVENT_72H_MS)
+    .slice(0, 8);
 
   return {
     symbol,
     query,
-    news: news.slice(0, 16),
+    news: finalNews,
     majorEvents,
-    timestamp: Date.now(),
+    timestamp: nowMs,
   };
 }
 
@@ -1489,81 +1722,60 @@ function classifyEarningsTopic(title) {
 function buildEarningsQuery(symbol, name) {
   const upper = symbol.toUpperCase();
   if (upper.startsWith('TXF:') || upper.startsWith('MXF:') || upper.startsWith('TMF:') || upper.startsWith('EXF:') || upper === '^TWII') {
-    return '台股 法說會 重點整理 OR 權值股法說 台積電 聯發科 鴻海';
+    return '(台股 法說會 重點整理) OR (台積電 聯發科 鴻海 法說) when:60d';
   }
   if (upper === '^SOX' || upper === '^IXIC' || upper === '^GSPC') {
-    return '美股 科技股 財報 法說會 重點 展望';
+    return '(美股 科技股 財報 法說會 展望) when:60d';
   }
   const cleanCode = upper.replace(/\.TWO?$/, '');
-  const cleanName = (name || NAME_MAP.get(upper) || '').replace(/\s+/g, ' ').trim();
+  const cleanName = (name || NAME_MAP.get(upper) || twseNameCache.get(upper) || twDirCache.bySymbol.get(upper) || '').replace(/\s+/g, ' ').trim();
   if (upper.endsWith('.TW') || upper.endsWith('.TWO')) {
-    return cleanName && cleanName !== upper
-      ? `${cleanName} 法說會 重點 OR 展望 OR 毛利率 OR 資本支出 OR EPS`
-      : `${cleanCode} 法說會 重點 OR 展望 OR 財報`;
+    return cleanName && cleanName !== upper && /[\u4e00-\u9fff]/.test(cleanName)
+      ? `("${cleanName}" OR "${cleanCode}") (法說會 OR 法說 OR 財報 OR 展望 OR 毛利率 OR EPS) when:120d`
+      : `"${cleanCode}" (法說會 OR 財報 OR 展望) when:120d`;
   }
-  return cleanName && cleanName !== upper
-    ? `${cleanName} ${cleanCode} 法說會 OR 財報 重點 展望 毛利率`
-    : `${cleanCode} 財報 法說會 重點 展望`;
+  const enBrand = cleanName.split(/\s+/).find(w => /^[A-Za-z]{3,}$/.test(w) && !/^(corp|inc|ltd|adr)$/i.test(w));
+  const zhBrand = (cleanName.match(/[\u4e00-\u9fff]{2,}/) || [])[0];
+  const terms = [...new Set([zhBrand, enBrand, cleanCode].filter(Boolean))];
+  const subject = terms.map(t => `"${t}"`).join(' OR ');
+  return `(${subject}) (法說會 OR 財報 OR 展望 OR 毛利率 OR earnings) when:120d`;
 }
 
 export async function getEarningsSummary(symbol, name = '') {
+  const upper = symbol.toUpperCase();
   const query = buildEarningsQuery(symbol, name);
-  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant`;
+  const marketWide = isMarketWideSymbol(upper);
+  const tokens = marketWide ? [] : buildRelevanceTokens(symbol, name);
+  const nowMs = Date.now();
+  const MAX_AGE_MS = 180 * 24 * 3600 * 1000;
+
+  const rawItems = await fetchGoogleNewsRss(query, 6500).catch(() => []);
+  rawItems.sort((a, b) => b.timestamp - a.timestamp);
 
   const items = [];
   const seen = new Set();
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7500);
-    const res = await fetch(rssUrl, {
-      signal: controller.signal,
-      headers: { 'User-Agent': UA },
+  for (const row of rawItems) {
+    if (nowMs - row.timestamp > MAX_AGE_MS) continue;
+    if (isNoisyNewsItem(row.title, row.source)) continue;
+    if (!marketWide && !titleMatchesSymbol(row.title, tokens)) continue;
+    const key = normalizeNewsTitleKey(row.title);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    items.push({
+      title: row.title,
+      link: row.link,
+      source: row.source,
+      topic: classifyEarningsTopic(row.title),
+      sentiment: classifyHeadline(row.title),
+      publishedAt: row.publishedAt,
+      timestamp: row.timestamp,
     });
-    clearTimeout(timer);
-
-    if (res.ok) {
-      const xml = await res.text();
-      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
-      let match;
-      while ((match = itemRegex.exec(xml)) !== null && items.length < 18) {
-        const block = match[1];
-        const rawTitle = decodeXmlEntities((block.match(/<title>([\s\S]*?)<\/title>/) || [])[1]);
-        const link = decodeXmlEntities((block.match(/<link>([\s\S]*?)<\/link>/) || [])[1]);
-        const pubDate = decodeXmlEntities((block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1]);
-        const sourceTag = decodeXmlEntities((block.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1]);
-
-        if (!rawTitle || !link) continue;
-        const dashIdx = rawTitle.lastIndexOf(' - ');
-        const title = dashIdx > 8 ? rawTitle.slice(0, dashIdx).trim() : rawTitle;
-        const source = sourceTag || (dashIdx > 8 ? rawTitle.slice(dashIdx + 3).trim() : '法說報導');
-
-        const key = title.slice(0, 24);
-        if (seen.has(key)) continue;
-        seen.add(key);
-
-        const ts = pubDate ? Date.parse(pubDate) : Date.now();
-        const topic = classifyEarningsTopic(title);
-        const sentiment = classifyHeadline(title);
-
-        items.push({
-          title,
-          link,
-          source,
-          topic,
-          sentiment,
-          publishedAt: Number.isFinite(ts) ? new Date(ts).toISOString() : new Date().toISOString(),
-          timestamp: Number.isFinite(ts) ? ts : Date.now(),
-        });
-      }
-    }
-  } catch (err) {
-    console.warn('[EARNINGS] RSS failed:', err.message);
+    if (items.length >= 16) break;
   }
 
-  items.sort((a, b) => b.timestamp - a.timestamp);
-
-  // Group key highlights by topic (up to 2 per topic)
+  // Group key highlights by topic (up to 3 per topic)
   const grouped = [];
   for (const topic of EARNINGS_TOPICS) {
     const matched = items.filter(i => i.topic.id === topic.id).slice(0, 3);
@@ -1582,7 +1794,7 @@ export async function getEarningsSummary(symbol, name = '') {
     query,
     grouped,
     briefings: items.slice(0, 14),
-    timestamp: Date.now(),
+    timestamp: nowMs,
   };
 }
 
