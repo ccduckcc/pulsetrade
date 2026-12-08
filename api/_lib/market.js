@@ -596,14 +596,14 @@ async function fetchNasdaqExtendedQuote(symbol, isEtf = false) {
   const data = await fetchJsonWithTimeout(
     url,
     { headers: { Accept: 'application/json' } },
-    2200
+    3500
   );
   const d = data?.data;
   if (!d?.primaryData) return null;
 
   const status = String(d.marketStatus || '');
   const p = d.primaryData;
-  const isLiveExtended = (Boolean(p.isRealTime) || /global|overnight|extended|pre|after|open/i.test(status)) && !/^closed$/i.test(status);
+  const isLiveExtended = (Boolean(p.isRealTime) || /global|overnight|extended|pre|after|open|gt/i.test(status)) && !/^closed$/i.test(status);
   const price = parseNum(String(p.lastSalePrice || '').replace(/[$,]/g, ''));
   const change = parseNum(String(p.netChange || '').replace(/[$,+]/g, ''));
   const changePct = parseNum(String(p.percentageChange || '').replace(/[%,+]/g, ''));
@@ -618,52 +618,134 @@ async function fetchNasdaqExtendedQuote(symbol, isEtf = false) {
     changePct: changePct !== null ? +changePct.toFixed(2) : null,
     bid: bid !== null ? +bid.toFixed(2) : null,
     ask: ask !== null ? +ask.toFixed(2) : null,
+    tsSec: Math.floor(Date.now() / 1000),
   };
 }
 
 const US_ETF_HINTS = new Set(['SPY', 'QQQ', 'SOXX', 'SMH', 'VOO', 'VTI', 'IWM', 'DIA', 'TLT', 'GLD', 'SLV', 'TQQQ', 'SQQQ', 'SOXL', 'SOXS', 'NVDU', 'NVDL', 'TSLL']);
 const yahooOvernightBaseCache = new Map();
-const YAHOO_OVERNIGHT_BASE_TTL_MS = 60 * 1000;
+const YAHOO_OVERNIGHT_BASE_TTL_MS = 5 * 60 * 1000;
+const lastGoodOvernightCache = new Map();
+const LAST_GOOD_OVERNIGHT_TTL_MS = 90 * 1000;
 
-// 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint (+ Parallel Nasdaq 23/5 Overnight)
-async function fetchSingleYahooQuote(symbol) {
+// Fetch ALL US equities & ETFs in 1 single synchronized Nasdaq Watchlist request (avoids Akamai burst throttling & keeps all rows synced)
+async function fetchNasdaqBatchQuotes(symbols) {
+  const clean = [...new Set(symbols.map(s => String(s || '').trim().toUpperCase()).filter(s => s && !s.startsWith('^') && !s.includes('=') && !s.endsWith('.TW') && !s.endsWith('.TWO')))];
+  if (!clean.length) return {};
+
+  const params = [];
+  for (const sym of clean) {
+    const lower = sym.toLowerCase();
+    if (US_ETF_HINTS.has(sym)) {
+      params.push(`symbol=${encodeURIComponent(`${lower}|etf`)}`);
+    } else {
+      // Query both stocks & etf so any user-added US ETF (e.g. VOO, QQQM) resolves in the same single request
+      params.push(`symbol=${encodeURIComponent(`${lower}|stocks`)}`);
+      params.push(`symbol=${encodeURIComponent(`${lower}|etf`)}`);
+    }
+  }
+  const url = `https://api.nasdaq.com/api/quote/watchlist?${params.join('&')}`;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const data = await fetchJsonWithTimeout(
+        url,
+        { headers: { Accept: 'application/json' } },
+        attempt === 0 ? 3500 : 4200
+      );
+      const rows = Array.isArray(data?.data) ? data.data : [];
+      if (!rows.length) continue;
+
+      const out = {};
+      for (const row of rows) {
+        const sym = String(row.symbol || '').toUpperCase();
+        if (!sym) continue;
+        const status = String(row.marketStatus || '');
+        const price = parseNum(String(row.lastSalePrice || '').replace(/[$,]/g, ''));
+        if (price === null) continue;
+        const change = parseNum(String(row.netChange || '').replace(/[$,+]/g, ''));
+        const changePct = parseNum(String(row.percentageChange || '').replace(/[%,+]/g, ''));
+        const vol = parseNum(String(row.volume || '').replace(/,/g, ''));
+        const isLiveExtended = Boolean(status && !/^closed$/i.test(status));
+        const parsedMs = row.lastTradeTimestampDateTime ? Date.parse(row.lastTradeTimestampDateTime) : NaN;
+        const tsSec = Number.isFinite(parsedMs) ? Math.floor(parsedMs / 1000) : Math.floor(Date.now() / 1000);
+
+        out[sym] = {
+          marketStatus: status,
+          isLiveExtended,
+          isEtf: String(row.assetClass || '').toUpperCase() === 'ETF',
+          price: +price.toFixed(2),
+          change: change !== null ? +change.toFixed(2) : null,
+          changePct: changePct !== null ? +changePct.toFixed(2) : null,
+          volume: vol !== null && vol > 0 ? Math.round(vol) : null,
+          bid: null,
+          ask: null,
+          tsSec,
+        };
+      }
+      if (Object.keys(out).length) return out;
+    } catch {
+      // Retry once on transient timeout/reset
+    }
+  }
+  return {};
+}
+
+function buildOvernightQuote(upper, baseQ, nq) {
+  const prevClose = baseQ.regularPrice ?? (nq.change !== null ? +(nq.price - nq.change).toFixed(2) : baseQ.prevClose);
+  const change = nq.change !== null ? nq.change : (prevClose !== null ? +(nq.price - prevClose).toFixed(2) : 0);
+  const changePct = nq.changePct !== null ? nq.changePct : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
+  const tsSec = nq.tsSec || Math.floor(Date.now() / 1000);
+  const quote = {
+    ...baseQ,
+    market: nq.isEtf ? 'ETF' : baseQ.market,
+    source: 'NASDAQ/YAHOO',
+    price: nq.price,
+    prevClose: prevClose ?? nq.price,
+    change,
+    changePct,
+    volume: nq.volume && nq.volume > (baseQ.volume || 0) ? nq.volume : baseQ.volume,
+    bid: nq.bid ?? baseQ.bid ?? null,
+    ask: nq.ask ?? baseQ.ask ?? null,
+    session: 'NIGHT',
+    sessionLabel: '夜盤中',
+    updatedAt: new Date(tsSec * 1000).toISOString(),
+    updatedAtLabel: fmtTaipeiLabelFromUnix(tsSec),
+  };
+  lastGoodOvernightCache.set(upper, { quote, at: Date.now() });
+  return quote;
+}
+
+// 3. Fetch US Stocks / Indices / Fallback via Yahoo Finance v8 Chart endpoint (+ Synchronized Nasdaq 23/5 Overnight)
+async function fetchSingleYahooQuote(symbol, sharedBatchNqPromise = null) {
   const upper = symbol.toUpperCase();
   const isTw = upper.endsWith('.TW') || upper.endsWith('.TWO') || upper === '^TWII';
-  const isIndex = upper.startsWith('^');
+  const isIndex = upper.startsWith('^') || upper.includes('=');
   const usSched = (!isTw && !isIndex) ? getUsEasternSchedule() : null;
 
-  // Kick off Nasdaq 23/5 Overnight lookup IN PARALLEL with Yahoo so we never wait sequentially!
-  const nqPromise = usSched?.isOvernightWindow
-    ? fetchNasdaqExtendedQuote(upper, US_ETF_HINTS.has(upper)).catch(() => null)
-    : Promise.resolve(null);
+  const resolveNq = async () => {
+    if (!usSched?.isOvernightWindow) return null;
+    if (sharedBatchNqPromise) {
+      const batch = await sharedBatchNqPromise;
+      if (batch?.[upper]) return batch[upper];
+      return null;
+    }
+    return fetchNasdaqExtendedQuote(upper, US_ETF_HINTS.has(upper)).catch(() => null);
+  };
 
-  // Fast path during US Overnight: regular-session OHLC is frozen from 4:00 PM ET, reuse 60s base cache!
+  // Fast path during US Overnight: regular-session OHLC is frozen from 4:00 PM ET, reuse 5m base cache!
   if (usSched?.isOvernightWindow) {
     const cachedBase = yahooOvernightBaseCache.get(upper);
     if (cachedBase && Date.now() - cachedBase.at < YAHOO_OVERNIGHT_BASE_TTL_MS) {
-      const nq = await nqPromise;
-      const baseQ = cachedBase.quote;
+      const nq = await resolveNq();
       if (nq?.isLiveExtended && nq.price !== null) {
-        const prevClose = baseQ.regularPrice ?? baseQ.prevClose;
-        const change = nq.change !== null ? nq.change : (prevClose !== null ? +(nq.price - prevClose).toFixed(2) : 0);
-        const changePct = nq.changePct !== null ? nq.changePct : (prevClose ? +((change / prevClose) * 100).toFixed(2) : 0);
-        const nowSec = Math.floor(Date.now() / 1000);
-        return {
-          ...baseQ,
-          source: 'NASDAQ/YAHOO',
-          price: nq.price,
-          prevClose,
-          change,
-          changePct,
-          bid: nq.bid,
-          ask: nq.ask,
-          session: 'NIGHT',
-          sessionLabel: '夜盤中',
-          updatedAt: new Date(nowSec * 1000).toISOString(),
-          updatedAtLabel: fmtTaipeiLabelFromUnix(nowSec),
-        };
+        return buildOvernightQuote(upper, cachedBase.quote, nq);
       }
-      return baseQ;
+      const sticky = lastGoodOvernightCache.get(upper);
+      if (sticky && Date.now() - sticky.at < LAST_GOOD_OVERNIGHT_TTL_MS) {
+        return sticky.quote;
+      }
+      return cachedBase.quote;
     }
   }
 
@@ -747,29 +829,16 @@ async function fetchSingleYahooQuote(symbol) {
       if (usSched) {
         if (usSched.isOvernightWindow && session === 'CLOSED') {
           yahooOvernightBaseCache.set(upper, { quote: baseQuoteObj, at: Date.now() });
-          let nq = await nqPromise;
-          if (!nq && isEtf && !US_ETF_HINTS.has(upper)) {
+          let nq = await resolveNq();
+          if (!nq && !sharedBatchNqPromise && isEtf && !US_ETF_HINTS.has(upper)) {
             nq = await fetchNasdaqExtendedQuote(upper, true).catch(() => null);
           }
           if (nq?.isLiveExtended && nq.price !== null) {
-            const ovPrev = regularPrice ?? prevClose;
-            const ovChg = nq.change !== null ? nq.change : (ovPrev !== null ? +(nq.price - ovPrev).toFixed(2) : 0);
-            const ovPct = nq.changePct !== null ? nq.changePct : (ovPrev ? +((ovChg / ovPrev) * 100).toFixed(2) : 0);
-            const nowSec = Math.floor(Date.now() / 1000);
-            return {
-              ...baseQuoteObj,
-              source: 'NASDAQ/YAHOO',
-              price: nq.price,
-              prevClose: ovPrev ?? nq.price,
-              change: ovChg,
-              changePct: ovPct,
-              bid: nq.bid,
-              ask: nq.ask,
-              session: 'NIGHT',
-              sessionLabel: '夜盤中',
-              updatedAt: new Date(nowSec * 1000).toISOString(),
-              updatedAtLabel: fmtTaipeiLabelFromUnix(nowSec),
-            };
+            return buildOvernightQuote(upper, baseQuoteObj, nq);
+          }
+          const sticky = lastGoodOvernightCache.get(upper);
+          if (sticky && Date.now() - sticky.at < LAST_GOOD_OVERNIGHT_TTL_MS) {
+            return sticky.quote;
           }
         } else if (usSched.isDailyMaintWindow && session === 'CLOSED') {
           baseQuoteObj.sessionLabel = '休市維護';
@@ -786,10 +855,23 @@ async function fetchSingleYahooQuote(symbol) {
 
 async function fetchYahooQuotes(symbols) {
   const results = {};
+  const usSched = getUsEasternSchedule();
+  const usOvernightSyms = usSched.isOvernightWindow
+    ? symbols.filter(s => {
+        const u = String(s || '').toUpperCase();
+        return u && !u.endsWith('.TW') && !u.endsWith('.TWO') && !u.startsWith('^') && !u.includes('=');
+      })
+    : [];
+
+  // Single synchronized Nasdaq batch request for ALL US stocks/ETFs during 23/5 overnight
+  const sharedBatchNqPromise = usOvernightSyms.length
+    ? fetchNasdaqBatchQuotes(usOvernightSyms).catch(() => ({}))
+    : null;
+
   await Promise.all(
     symbols.map(async sym => {
       try {
-        const q = await fetchSingleYahooQuote(sym);
+        const q = await fetchSingleYahooQuote(sym, sharedBatchNqPromise);
         if (q) results[sym] = q;
       } catch (err) {
         console.warn(`[YAHOO] ${sym} failed:`, err.message);

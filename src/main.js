@@ -526,12 +526,30 @@ function pickDisplayName(symbol, incomingName, fallbackName) {
 function mergeIncomingQuotes(incomingQuotes) {
   const next = { ...state.quotes };
   let watchlistUpdated = false;
+  const nowMs = Date.now();
   for (const [sym, rawQ] of Object.entries(incomingQuotes || {})) {
     if (!rawQ) continue;
     const prevQ = state.quotes[sym];
     const watchItem = state.watchlist.find(w => w.symbol === sym);
     const bestFallback = pickDisplayName(sym, prevQ?.name, watchItem?.name);
     const safeName = pickDisplayName(sym, rawQ.name, bestFallback);
+
+    // Anti-flicker guard: during US 23/5 overnight, never overwrite a fresh live NIGHT quote
+    // with a stale Yahoo CLOSED fallback caused by a transient upstream timeout
+    if (
+      prevQ &&
+      prevQ.session === 'NIGHT' &&
+      rawQ.session === 'CLOSED' &&
+      rawQ.source === 'YAHOO' &&
+      !isTwStockSymbol(sym) &&
+      !sym.includes(':')
+    ) {
+      const prevAt = prevQ.updatedAt ? Date.parse(prevQ.updatedAt) : 0;
+      if (Number.isFinite(prevAt) && nowMs - prevAt < 90 * 1000) {
+        continue;
+      }
+    }
+
     next[sym] = { ...rawQ, name: safeName };
 
     // Keep watchlist Chinese name up to date whenever a valid Chinese name arrives
