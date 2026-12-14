@@ -448,35 +448,93 @@ export function evaluateResonanceDecision({
       };
     }
   } else {
-    const bidPct = volumeReport?.book?.bidRatioPct;
-    const p5d = perfData?.periods?.['5d'];
-    let cScore = 0;
-    const parts = [];
-    if (bidPct != null) {
-      if (bidPct >= 58) cScore += 10;
-      else if (bidPct <= 42) cScore -= 10;
-      parts.push(`委買佔比 ${bidPct}%`);
+    const us = brokerData?.usInsights || null;
+    if (us && (us.analyst || us.institutional || us.shortInterest)) {
+      let cScore = 0;
+      const parts = [];
+      const details = [];
+
+      if (us.analyst?.targetMean > 0 && price > 0) {
+        const upsidePct = +(((us.analyst.targetMean - price) / price) * 100).toFixed(1);
+        if (upsidePct >= 15) cScore += 9;
+        else if (upsidePct >= 5) cScore += 5;
+        else if (upsidePct <= -10) cScore -= 9;
+        else if (upsidePct <= -3) cScore -= 5;
+        parts.push(`目標價 $${us.analyst.targetMean} (${upsidePct >= 0 ? '+' : ''}${upsidePct}%)`);
+        details.push(
+          `華爾街目標均價 $${us.analyst.targetMean}（區間 $${us.analyst.targetLow ?? '--'}~$${us.analyst.targetHigh ?? '--'}，評等 ${us.analyst.ratingZh || us.analyst.rating || '--'}）`
+        );
+      }
+
+      if (us.analyst?.totalAnalysts >= 3) {
+        const buyRatio = us.analyst.buy / us.analyst.totalAnalysts;
+        if (buyRatio >= 0.7) cScore += 5;
+        else if (buyRatio <= 0.35) cScore -= 5;
+      }
+
+      if (us.institutional?.increasedShares != null && us.institutional?.decreasedShares != null) {
+        if (us.institutional.increasedShares > us.institutional.decreasedShares * 1.1) {
+          cScore += 5;
+          parts.push('13F機構淨加碼');
+        } else if (us.institutional.decreasedShares > us.institutional.increasedShares * 1.1) {
+          cScore -= 5;
+          parts.push('13F機構淨減碼');
+        }
+        details.push(
+          `機構持股 ${us.institutional.ownershipPct != null ? `${us.institutional.ownershipPct}%` : '--'}（加碼 ${us.institutional.increasedHolders?.toLocaleString() || '--'} 家 vs 減碼 ${us.institutional.decreasedHolders?.toLocaleString() || '--'} 家）`
+        );
+      }
+
+      if (us.shortInterest?.daysToCover != null) {
+        parts.push(`空單回補 ${us.shortInterest.daysToCover}天`);
+        if (us.shortInterest.daysToCover >= 5 && (us.shortInterest.changePct || 0) > 5) {
+          details.push(`空單回補天數 ${us.shortInterest.daysToCover} 天且較前期增加 +${us.shortInterest.changePct}%，空單偏高留意軋空或空方壓力`);
+        }
+      }
+
+      cScore = Math.max(-24, Math.min(24, cScore));
+      const cTone = cScore >= 6 ? 'bull' : cScore <= -6 ? 'bear' : 'neutral';
+      dimChips = {
+        id: 'chips',
+        icon: '🏛️',
+        name: '華爾街籌碼/目標',
+        status: us.analyst?.ratingZh || (cTone === 'bull' ? '法人偏多' : cTone === 'bear' ? '法人保守' : '評價中性'),
+        tone: cTone,
+        score: cScore,
+        headline: parts.join(' · ') || '華爾街評價中性',
+        detail: details.join('；') || '已彙整華爾街分析師目標價與 13F 機構持股動向。',
+      };
+    } else {
+      const bidPct = volumeReport?.book?.bidRatioPct;
+      const p5d = perfData?.periods?.['5d'];
+      let cScore = 0;
+      const parts = [];
+      if (bidPct != null) {
+        if (bidPct >= 58) cScore += 10;
+        else if (bidPct <= 42) cScore -= 10;
+        parts.push(`委買佔比 ${bidPct}%`);
+      }
+      if (p5d?.buyPct != null && p5d.totalVol > 0) {
+        if (p5d.buyPct >= 54) cScore += 8;
+        else if (p5d.buyPct <= 46) cScore -= 8;
+        parts.push(`5日買量 ${p5d.buyPct}%`);
+      }
+      const volRatio = volumeReport?.volRatio;
+      if (volRatio != null) {
+        parts.push(`量比 ${volRatio}x`);
+      }
+      const cTone = cScore >= 5 ? 'bull' : cScore <= -5 ? 'bear' : 'neutral';
+      dimChips = {
+        id: 'chips',
+        icon: '🏛️',
+        name: '盤口與量能結構',
+        status: cTone === 'bull' ? '買盤承接' : cTone === 'bear' ? '賣單偏重' : '量價平衡',
+        tone: cTone,
+        score: Math.max(-20, Math.min(20, cScore)),
+        headline: parts.join(' · ') || '量能溫和',
+        detail: `${parts.length ? parts.join('，') : '目前無明顯量能失衡'}；多週期量價結構${cTone === 'bull' ? '偏多支撐' : cTone === 'bear' ? '略顯沉重' : '中性整理'}。`,
+      };
     }
-    if (p5d?.buyPct != null && p5d.totalVol > 0) {
-      if (p5d.buyPct >= 54) cScore += 8;
-      else if (p5d.buyPct <= 46) cScore -= 8;
-      parts.push(`5日買量 ${p5d.buyPct}%`);
-    }
-    const volRatio = volumeReport?.volRatio;
-    if (volRatio != null) {
-      parts.push(`量比 ${volRatio}x`);
-    }
-    const cTone = cScore >= 5 ? 'bull' : cScore <= -5 ? 'bear' : 'neutral';
-    dimChips = {
-      id: 'chips',
-      icon: '🏛️',
-      name: '盤口與量能結構',
-      status: cTone === 'bull' ? '買盤承接' : cTone === 'bear' ? '賣單偏重' : '量價平衡',
-      tone: cTone,
-      score: Math.max(-20, Math.min(20, cScore)),
-      headline: parts.join(' · ') || '量能溫和',
-      detail: `${parts.length ? parts.join('，') : '目前無明顯量能失衡'}；多週期量價結構${cTone === 'bull' ? '偏多支撐' : cTone === 'bear' ? '略顯沉重' : '中性整理'}。`,
-    };
   }
 
   // Dimension 4: Valuation, MA20 Bias, 52W Positioning & Relative Strength (RS)
@@ -524,10 +582,13 @@ export function evaluateResonanceDecision({
       : `${ma20BiasPct != null ? `距月線(MA20)乖離 ${ma20BiasPct > 0 ? '+' : ''}${ma20BiasPct}%` : '均線參考正常'}${rsPct != null ? `，今日相對大盤 ${rsPct > 0 ? '領先' : '落後'} ${Math.abs(rsPct)}%` : ''}${week52PosPct != null ? `，處近52週區間 ${week52PosPct}% 位置` : ''}。`,
   };
 
-  // Dimension 5: 72-Hour News Catalysts & Risk Events
+  // Dimension 5: 72-Hour News Catalysts, Earnings Countdown & Risk Events
   const majorEvents = newsData?.majorEvents || [];
   const evBull = majorEvents.filter(n => n.event?.impact === 'bullish').length;
   const evBear = majorEvents.filter(n => n.event?.impact === 'bearish').length;
+  const earnDays = brokerData?.usInsights?.earnings?.daysUntil;
+  const hasEarnSoon = earnDays != null && earnDays >= 0 && earnDays <= 10;
+
   let evScore = 0;
   let evStatus = '消息平靜';
   let evTone = 'neutral';
@@ -541,8 +602,20 @@ export function evaluateResonanceDecision({
     evTone = 'bull';
   } else if (majorEvents.length > 0) {
     evStatus = `多空並陳 (${majorEvents.length})`;
+  } else if (hasEarnSoon) {
+    evStatus = `財報倒數 ${earnDays}天`;
   }
+
   const topHeadline = majorEvents[0]?.title || newsData?.news?.[0]?.title || '';
+  const earnHeadline = hasEarnSoon ? `📅 距財報僅 ${earnDays} 天` : '';
+  const baseHeadline = topHeadline ? topHeadline.slice(0, 26) + (topHeadline.length > 26 ? '…' : '') : '近72小時無重大突發';
+  const evHeadline = earnHeadline
+    ? (topHeadline ? `${earnHeadline} · ${baseHeadline}` : earnHeadline)
+    : baseHeadline;
+  const earnDetailPrefix = hasEarnSoon
+    ? `📅 預計 ${brokerData.usInsights.earnings.dateLabel} 公布財報（距今 ${earnDays} 天，法說/財報前後波動易放大）；`
+    : '';
+
   const dimEvents = {
     id: 'events',
     icon: '📰',
@@ -550,10 +623,10 @@ export function evaluateResonanceDecision({
     status: evStatus,
     tone: evTone,
     score: evScore,
-    headline: topHeadline ? topHeadline.slice(0, 26) + (topHeadline.length > 26 ? '…' : '') : '近72小時無重大突發',
+    headline: evHeadline,
     detail: majorEvents.length
-      ? `近 72 小時偵測 ${evBull} 則利多、${evBear} 則利空事件；最新：「${topHeadline}」`
-      : '近 72 小時未出現重大財報修正、停產、除息或急漲急跌新聞。',
+      ? `${earnDetailPrefix}近 72 小時偵測 ${evBull} 則利多、${evBear} 則利空事件；最新：「${topHeadline}」`
+      : `${earnDetailPrefix}近 72 小時未出現重大財報修正、停產、除息或急漲急跌新聞。`,
   };
 
   const dimensions = [dimTrend, dimFlow, dimChips, dimPos, dimEvents];

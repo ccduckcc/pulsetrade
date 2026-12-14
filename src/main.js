@@ -523,6 +523,87 @@ function isTwStockSymbol(sym) {
   return u.endsWith('.TW') || u.endsWith('.TWO');
 }
 
+function isUsEquityClient(sym) {
+  const u = String(sym || '').toUpperCase();
+  return Boolean(
+    u &&
+    !u.endsWith('.TW') &&
+    !u.endsWith('.TWO') &&
+    !u.includes(':') &&
+    !u.startsWith('^') &&
+    !u.includes('=')
+  );
+}
+
+function getEffectiveUsdTwd() {
+  const live = state.quotes['TWD=X']?.price;
+  if (state.settings.fxAuto !== false && live > 10 && live < 60) {
+    return +Number(live).toFixed(2);
+  }
+  return Number(state.settings.usdTwd) || 32.5;
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(ta);
+  if (!ok) throw new Error('裝置不支援自動複製，請手動複製備份');
+}
+
+function buildSyncLink() {
+  const code = store.encodeSyncCode();
+  const proto = window.location.protocol;
+  if (proto === 'file:' || proto === 'capacitor:') {
+    return code;
+  }
+  return `${window.location.origin}${window.location.pathname}#sync=${code}`;
+}
+
+function applyImportedSyncCode(raw) {
+  try {
+    const res = store.importSyncCode(raw);
+    state.watchlist = store.getWatchlist();
+    state.alerts = store.getAlerts();
+    state.portfolio = store.getPortfolio();
+    state.settings = store.getSettings();
+    document.documentElement.dataset.colorMode = state.settings.colorMode || 'tw';
+    const deskColorBtn = document.getElementById('btn-color-mode');
+    if (deskColorBtn) {
+      deskColorBtn.textContent = state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌';
+    }
+    chartPanel?.setColorMode(state.settings.colorMode);
+    perfChart?.setColorMode(state.settings.colorMode);
+    applyFontScale(state.settings.fontScale || 'xl');
+    updateAlertBadge();
+    renderTickerStrip();
+    renderWatchlist();
+    renderQuoteHero();
+    if (alertsViewMounted) updateAlertsData();
+    if (portfolioViewMounted) updatePortfolioData();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
+    fetchQuotes(true);
+    showToast(
+      '✅ 跨裝置同步成功',
+      `已套用自選 ${res.watchlistCount} 檔、持股 ${res.portfolioCount} 筆、警示 ${res.alertsCount} 筆`,
+      'info'
+    );
+    return true;
+  } catch (err) {
+    showToast('同步失敗', err.message, 'alert');
+    return false;
+  }
+}
+
 function pickDisplayName(symbol, incomingName, fallbackName) {
   const inc = String(incomingName || '').trim();
   const fb = String(fallbackName || '').trim();
@@ -884,6 +965,7 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
     state.brokerData = cached;
     state.loadingBrokers = false;
     renderDetailTabBadges();
+    if (cached?.usInsights?.earnings) renderQuoteHero();
     if (state.detailTab === 'brokers') renderBrokersPanel();
     if (state.detailTab === 'advisor') renderAdvisorPanel();
     return;
@@ -909,6 +991,7 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
   } finally {
     state.loadingBrokers = false;
     renderDetailTabBadges();
+    if (state.brokerData?.usInsights?.earnings) renderQuoteHero();
     if (state.detailTab === 'brokers') renderBrokersPanel();
     if (state.detailTab === 'advisor') renderAdvisorPanel();
   }
@@ -1009,8 +1092,9 @@ function ensureTabData(tab, force = false) {
     }
     if (force || state.trendData?.symbol !== sym) fetchTrend(sym, force);
     if (force || state.perfData?.symbol !== sym) fetchPerformance(sym, false, force);
+    if (force || state.financialsData?.symbol !== sym) fetchFinancials(sym, force);
     if (force || state.newsData?.symbol !== sym) fetchNews(sym, force);
-    if (isTwStockSymbol(sym) && (force || state.brokerData?.symbol !== sym)) {
+    if ((isTwStockSymbol(sym) || isUsEquityClient(sym)) && (force || state.brokerData?.symbol !== sym)) {
       fetchBrokers(sym, state.brokerPeriod, force);
     }
   } else if (tab === 'perf') {
@@ -1558,6 +1642,16 @@ function mountShell() {
               </div>
             ` : ''}
             <button type="submit" class="btn-primary">儲存設定</button>
+            <div class="sync-box">
+              <div class="sync-box-head">
+                <span>📱↔💻 跨裝置免帳號同步</span>
+                <button type="button" class="btn-ghost" id="btn-copy-sync-set">📋 複製同步連結</button>
+              </div>
+              <div class="sync-row">
+                <input type="text" class="form-input mono" id="input-sync-set" placeholder="貼上其他裝置的 PT2:... 同步碼或同步連結" autocomplete="off" />
+                <button type="button" class="btn-ghost" id="btn-apply-sync-set">還原</button>
+              </div>
+            </div>
           </form>
         </div>
       </div>
@@ -1656,6 +1750,7 @@ function bindGlobalEvents() {
       state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌';
     chartPanel?.setColorMode(state.settings.colorMode);
     perfChart?.setColorMode(state.settings.colorMode);
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
   });
 
   // Refresh interval
@@ -1702,6 +1797,7 @@ function bindGlobalEvents() {
       b.classList.toggle('active', b === btn)
     );
     renderWatchlist();
+    renderQuickSwitchBar();
   });
 
   // Watchlist Radar Sort Bar
@@ -1714,6 +1810,7 @@ function bindGlobalEvents() {
       b.classList.toggle('active', b === btn)
     );
     renderWatchlist();
+    renderQuickSwitchBar();
   });
 
   // Sticky mini quote bar observer when #quote-hero scrolls off screen on mobile
@@ -1732,6 +1829,50 @@ function bindGlobalEvents() {
     );
     obs.observe(heroEl);
   }
+
+  // Mobile single-hand horizontal swipe on quote hero & sticky mini bar
+  const attachHorizontalSwipe = el => {
+    if (!el) return;
+    let startX = 0;
+    let startY = 0;
+    let startT = 0;
+    let tracking = false;
+    el.addEventListener(
+      'touchstart',
+      e => {
+        if (window.innerWidth > 960 || e.touches.length !== 1 || e.target.closest('button, input, select, a')) {
+          tracking = false;
+          return;
+        }
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        startT = Date.now();
+        tracking = true;
+      },
+      { passive: true }
+    );
+    el.addEventListener(
+      'touchend',
+      e => {
+        if (!tracking || window.innerWidth > 960 || !e.changedTouches.length) return;
+        tracking = false;
+        const t = e.changedTouches[0];
+        const dx = t.clientX - startX;
+        const dy = t.clientY - startY;
+        const dt = Date.now() - startT;
+        if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 650) {
+          const flashCls = dx < 0 ? 'swipe-flash-left' : 'swipe-flash-right';
+          heroEl?.classList.remove('swipe-flash-left', 'swipe-flash-right');
+          heroEl?.classList.add(flashCls);
+          setTimeout(() => heroEl?.classList.remove('swipe-flash-left', 'swipe-flash-right'), 220);
+          stepWatchlistSymbol(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true }
+    );
+  };
+  attachHorizontalSwipe(heroEl);
+  attachHorizontalSwipe(miniBarEl);
 
   // Timeframe buttons (remembered per symbol AND globally!)
   document.getElementById('tf-group').addEventListener('click', e => {
@@ -2346,7 +2487,197 @@ function renderBrokersPanel() {
   const data = state.brokerData;
 
   if (state.loadingBrokers && !data) {
-    el.innerHTML = `<div class="empty-state">正在即時讀取券商分點買賣超排行與三大法人籌碼...</div>`;
+    el.innerHTML = `<div class="empty-state">正在即時讀取籌碼與法人目標價分析...</div>`;
+    return;
+  }
+
+  if (data && data.marketType === 'US' && data.usInsights) {
+    const us = data.usInsights;
+    const curPrice = q?.price ?? null;
+    const a = us.analyst;
+    const er = us.earnings;
+    const sh = us.shortInterest;
+    const ins = us.institutional;
+
+    let upsidePct = null;
+    if (a?.targetMean > 0 && curPrice > 0) {
+      upsidePct = +(((a.targetMean - curPrice) / curPrice) * 100).toFixed(1);
+    }
+    let priceInTargetPct = null;
+    if (a?.targetHigh > a?.targetLow && curPrice > 0) {
+      priceInTargetPct = Math.max(0, Math.min(100, Math.round(((curPrice - a.targetLow) / (a.targetHigh - a.targetLow)) * 100)));
+    }
+    const totAnalysts = a?.totalAnalysts || 0;
+    const buyPct = totAnalysts > 0 ? Math.round((a.buy / totAnalysts) * 100) : 0;
+    const holdPct = totAnalysts > 0 ? Math.round((a.hold / totAnalysts) * 100) : 0;
+    const sellPct = totAnalysts > 0 ? Math.max(0, 100 - buyPct - holdPct) : 0;
+
+    el.innerHTML = `
+      <div class="broker-wrap">
+        ${a ? `
+          <div class="section-block cat-purple">
+            <div class="section-block-head">
+              <span class="section-block-title">🎯 華爾街分析師目標價 & 評等共識</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                ${a.ratingZh ? `<span class="trend-pill ${upsidePct >= 0 || a.buy >= a.sell ? 'bull' : 'bear'}">${escHtml(a.ratingZh)} (${escHtml(a.rating || '')})</span>` : ''}
+                <button type="button" class="btn-ghost" id="btn-reload-brokers">🔄 重整</button>
+              </div>
+            </div>
+            <div class="section-block-body">
+              <div class="ob-metrics-grid mono">
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">華爾街目標均價</div>
+                  <div class="ob-metric-val">${a.targetMean != null ? `$${fmtPrice(a.targetMean)}` : '--'}</div>
+                  <div class="ob-metric-sub ${upsidePct != null ? `text-${dirClass(upsidePct)}` : ''}">
+                    ${upsidePct != null ? `潛在空間 ${fmtSigned(upsidePct, '%')}` : '目標價參考'}
+                  </div>
+                </div>
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">目標價區間 (低 ~ 高)</div>
+                  <div class="ob-metric-val">${a.targetLow != null ? `$${fmtPrice(a.targetLow, 0)}` : '--'} ~ ${a.targetHigh != null ? `$${fmtPrice(a.targetHigh, 0)}` : '--'}</div>
+                  ${priceInTargetPct != null ? `
+                    <div class="w52-track" title="現價在分析師目標區間 ${priceInTargetPct}% 位置">
+                      <div class="w52-fill" style="width:${priceInTargetPct}%"></div>
+                      <div class="w52-dot" style="left:${priceInTargetPct}%"></div>
+                    </div>
+                  ` : `<div class="ob-metric-sub">${totAnalysts ? `共 ${totAnalysts} 位分析師` : ''}</div>`}
+                </div>
+                <div class="ob-metric-card" style="grid-column:span 2">
+                  <div class="ob-metric-label">分析師評等分布（共 ${totAnalysts} 家）</div>
+                  ${totAnalysts > 0 ? `
+                    <div class="us-rating-bar" title="買進 ${a.buy} · 持有 ${a.hold} · 賣出 ${a.sell}">
+                      ${a.buy > 0 ? `<div class="seg-buy" style="width:${buyPct}%"></div>` : ''}
+                      ${a.hold > 0 ? `<div class="seg-hold" style="width:${holdPct}%"></div>` : ''}
+                      ${a.sell > 0 ? `<div class="seg-sell" style="width:${sellPct}%"></div>` : ''}
+                    </div>
+                    <div class="ob-metric-sub" style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:4px">
+                      <span class="text-up">買進 ${a.buy} 家 (${buyPct}%)</span>
+                      <span style="color:var(--amber)">持有 ${a.hold} 家 (${holdPct}%)</span>
+                      <span class="text-down">賣出 ${a.sell} 家 (${sellPct}%)</span>
+                    </div>
+                  ` : `<div class="ob-metric-sub">尚無買賣評等細項統計</div>`}
+                </div>
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${(er || sh) ? `
+          <div class="section-block cat-amber">
+            <div class="section-block-head">
+              <span class="section-block-title">📅 下次財報倒數 & 空單籌碼</span>
+              <span class="source-badge">Nasdaq / Zacks</span>
+            </div>
+            <div class="section-block-body">
+              <div class="ob-metrics-grid mono">
+                ${er ? `
+                  <div class="ob-metric-card">
+                    <div class="ob-metric-label">預估財報日期</div>
+                    <div class="ob-metric-val">${escHtml(er.dateLabel)}</div>
+                    <div class="ob-metric-sub ${er.daysUntil <= 10 ? 'text-up' : ''}">
+                      ${er.daysUntil === 0 ? '今日公布財報' : `倒數 ${er.daysUntil} 天`}
+                    </div>
+                  </div>
+                  <div class="ob-metric-card">
+                    <div class="ob-metric-label">市場預估 EPS vs 去年同期</div>
+                    <div class="ob-metric-val">${er.epsForecast != null ? `$${er.epsForecast}` : '--'}</div>
+                    <div class="ob-metric-sub">去年同期 EPS ${er.lastYearEps != null ? `$${er.lastYearEps}` : '--'}</div>
+                  </div>
+                ` : `<div class="ob-metric-card"><div class="ob-metric-label">下次財報日期</div><div class="ob-metric-val">--</div><div class="ob-metric-sub">尚未公布預估日期</div></div>`}
+
+                ${sh ? `
+                  <div class="ob-metric-card">
+                    <div class="ob-metric-label">空單餘額 / 佔總股本</div>
+                    <div class="ob-metric-val">${sh.shares != null ? fmtVol(sh.shares) : '--'}</div>
+                    <div class="ob-metric-sub ${sh.changePct != null ? `text-${dirClass(sh.changePct)}` : ''}">
+                      ${sh.shortPctOfShares != null ? `佔比 ${sh.shortPctOfShares}% · ` : ''}${sh.changePct != null ? `較前期 ${fmtSigned(sh.changePct, '%')}` : ''}
+                    </div>
+                  </div>
+                  <div class="ob-metric-card">
+                    <div class="ob-metric-label">空單回補天數 (Days to Cover)</div>
+                    <div class="ob-metric-val ${sh.daysToCover >= 5 ? 'text-up' : ''}">${sh.daysToCover != null ? `${sh.daysToCover} 天` : '--'}</div>
+                    <div class="ob-metric-sub">結算日 ${escHtml(sh.settlementDate || '--')}</div>
+                  </div>
+                ` : `
+                  <div class="ob-metric-card" style="grid-column:span 2">
+                    <div class="ob-metric-label">空單籌碼 (Short Interest)</div>
+                    <div class="ob-metric-sub" style="margin-top:6px">NYSE / ADR 個股公開端點暫不提供 Nasdaq 空單明細</div>
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${ins ? `
+          <div class="section-block cat-blue">
+            <div class="section-block-head">
+              <span class="section-block-title">🏦 華爾街機構持股動態 (13F)</span>
+              <span class="trend-pill ${ins.tone}">${escHtml(ins.verdict)}</span>
+            </div>
+            <div class="section-block-body">
+              <div class="ob-metrics-grid mono">
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">機構持股佔比</div>
+                  <div class="ob-metric-val">${ins.ownershipPct != null ? `${ins.ownershipPct}%` : '--'}</div>
+                  <div class="ob-metric-sub">${ins.totalHoldingsValueM ? `總持倉市值 ${escHtml(ins.totalHoldingsValueM)}M` : ''}</div>
+                </div>
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">本季加碼機構</div>
+                  <div class="ob-metric-val text-up">${ins.increasedHolders != null ? `${ins.increasedHolders.toLocaleString()} 家` : '--'}</div>
+                  <div class="ob-metric-sub">增持 ${ins.increasedShares != null ? fmtVol(ins.increasedShares) : '--'} 股（新建倉 ${ins.newHolders?.toLocaleString() || '--'} 家）</div>
+                </div>
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">本季減碼機構</div>
+                  <div class="ob-metric-val text-down">${ins.decreasedHolders != null ? `${ins.decreasedHolders.toLocaleString()} 家` : '--'}</div>
+                  <div class="ob-metric-sub">減持 ${ins.decreasedShares != null ? fmtVol(ins.decreasedShares) : '--'} 股（清倉 ${ins.soldOutHolders?.toLocaleString() || '--'} 家）</div>
+                </div>
+                <div class="ob-metric-card">
+                  <div class="ob-metric-label">機構持股淨變動</div>
+                  <div class="ob-metric-val ${ins.netSharesChange != null ? `text-${dirClass(ins.netSharesChange)}` : ''}">
+                    ${ins.netSharesChange != null ? `${ins.netSharesChange > 0 ? '+' : '-'}${fmtVol(Math.abs(ins.netSharesChange))}` : '--'}
+                  </div>
+                  <div class="ob-metric-sub">依最新一季 SEC 13F 申報彙整</div>
+                </div>
+              </div>
+
+              ${ins.topHolders?.length ? `
+                <div class="ob-card">
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>前五大機構股東</th>
+                          <th class="num-col">持股數</th>
+                          <th class="num-col">季變動</th>
+                          <th class="num-col">申報日</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${ins.topHolders.map(h => `
+                          <tr>
+                            <td style="font-weight:700">${escHtml(h.ownerName)}</td>
+                            <td class="num-col mono">${h.sharesHeld != null ? fmtVol(h.sharesHeld) : '--'}</td>
+                            <td class="num-col mono text-${dirClass(h.sharesChange || 0)}">${escHtml(h.sharesChangePct || '--')}</td>
+                            <td class="num-col mono text-muted">${escHtml(h.date)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="disclaimer">資料來源：Nasdaq / Zacks 公開分析師與 SEC 13F 申報統計，僅供研究參考，不構成任何投資建議。</div>
+      </div>
+    `;
+
+    document.getElementById('btn-reload-brokers')?.addEventListener('click', () => {
+      fetchBrokers(state.activeSymbol, state.brokerPeriod, true);
+    });
     return;
   }
 
@@ -2354,10 +2685,10 @@ function renderBrokersPanel() {
     el.innerHTML = `
       <div class="broker-wrap">
         <div class="empty-state" style="background:var(--bg-base);border:1px solid var(--border);border-radius:var(--radius-md)">
-          <div style="font-size:16px;font-weight:700;color:var(--text-primary);margin-bottom:8px">🏦 券商分點僅支援台灣上市櫃個股與 ETF</div>
+          <div style="font-size:16px;font-weight:700;color:var(--text-primary);margin-bottom:8px">🏦 台股分點法人 & 美股華爾街機構籌碼</div>
           <div>${escHtml(data.reason)}</div>
           <div style="margin-top:16px;display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
-            <button type="button" class="btn-primary" id="btn-broker-demo-2330">查看台積電 (2330.TW) 分點籌碼</button>
+            <button type="button" class="btn-primary" id="btn-broker-demo-2330">查看台積電 (2330.TW) 法人分點</button>
             <button type="button" class="btn-ghost" id="btn-broker-to-ob">切換至五檔與量能監控</button>
           </div>
         </div>
@@ -3414,11 +3745,11 @@ function getBenchmarkQuoteForSymbol(symbol) {
   return state.quotes['^GSPC'] || null;
 }
 
-function createQuickPriceAlert(symbol, target, condition, note = '') {
+function createQuickPriceAlert(symbol, target, condition, note = '', silent = false) {
   const numTarget = Number(target);
   if (!symbol || !Number.isFinite(numTarget) || numTarget <= 0) {
-    showToast('無法建立警示', '參考價位尚未就緒，請稍後再試', 'alert');
-    return;
+    if (!silent) showToast('無法建立警示', '參考價位尚未就緒，請稍後再試', 'alert');
+    return false;
   }
   const q = state.quotes[symbol];
   const watchMeta = state.watchlist.find(w => w.symbol === symbol);
@@ -3427,8 +3758,8 @@ function createQuickPriceAlert(symbol, target, condition, note = '') {
     a => a.active && a.symbol === symbol && a.condition === condition && Math.abs(Number(a.target) - numTarget) < 0.001
   );
   if (exists) {
-    showToast('警示已存在', `${name} ${fmtPrice(numTarget)} 已有相同監控條件`, 'info');
-    return;
+    if (!silent) showToast('警示已存在', `${name} ${fmtPrice(numTarget)} 已有相同監控條件`, 'info');
+    return false;
   }
   state.alerts.unshift({
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3444,7 +3775,10 @@ function createQuickPriceAlert(symbol, target, condition, note = '') {
   updateAlertBadge();
   if (alertsViewMounted) updateAlertsData();
   const dirLabel = condition === 'below' ? '≤' : '≥';
-  showToast('🔔 已建立到價警示', `${name} ${dirLabel} ${fmtPrice(numTarget)}${note ? `（${note}）` : ''}`, 'info');
+  if (!silent) {
+    showToast('🔔 已建立到價警示', `${name} ${dirLabel} ${fmtPrice(numTarget)}${note ? `（${note}）` : ''}`, 'info');
+  }
+  return true;
 }
 
 function computeActiveResonance() {
@@ -3492,7 +3826,14 @@ function renderDetailTabBadges() {
   const brkBadge = document.getElementById('badge-brokers');
   if (brkBadge) {
     const net = state.brokerData?.summary?.majorNet;
-    brkBadge.textContent = net != null ? `${net > 0 ? '+' : ''}${net.toLocaleString()}` : '--';
+    const usTarget = state.brokerData?.usInsights?.analyst?.targetMean;
+    if (net != null) {
+      brkBadge.textContent = `${net > 0 ? '+' : ''}${net.toLocaleString()}`;
+    } else if (usTarget > 0) {
+      brkBadge.textContent = `$${Math.round(usTarget)}`;
+    } else {
+      brkBadge.textContent = '--';
+    }
   }
   const advBadge = document.getElementById('badge-advisor');
   if (advBadge) {
@@ -3791,8 +4132,48 @@ function renderWatchlist() {
   });
 }
 
+function getDisplayWatchlist() {
+  const all = state.watchlist || [];
+  const filtered = all.filter(item =>
+    state.marketFilter === 'ALL' ? true : item.market === state.marketFilter
+  );
+  if (!filtered.length) return [];
+
+  const sortMode = state.watchSort || 'default';
+  if (sortMode !== 'default') {
+    return [...filtered].sort((a, b) => {
+      const qa = state.quotes[a.symbol];
+      const qb = state.quotes[b.symbol];
+      const pa = qa?.changePct != null ? Number(qa.changePct) : null;
+      const pb = qb?.changePct != null ? Number(qb.changePct) : null;
+      if (sortMode === 'chg_desc') return (pb ?? -9999) - (pa ?? -9999);
+      if (sortMode === 'chg_asc') return (pa ?? 9999) - (pb ?? 9999);
+      if (sortMode === 'hot') {
+        const ha = state.hotVolumeSymbols[a.symbol] ? 1 : 0;
+        const hb = state.hotVolumeSymbols[b.symbol] ? 1 : 0;
+        if (ha !== hb) return hb - ha;
+        return Math.abs(pb ?? 0) - Math.abs(pa ?? 0);
+      }
+      return 0;
+    });
+  }
+
+  if (state.marketFilter === 'ALL') {
+    const order = ['FUTURES', 'TW', 'ETF', 'US'];
+    const grouped = [];
+    for (const grp of order) {
+      grouped.push(...filtered.filter(i => i.market === grp));
+    }
+    const rest = filtered.filter(i => !order.includes(i.market));
+    return grouped.concat(rest);
+  }
+
+  return filtered;
+}
+
 function stepWatchlistSymbol(delta) {
-  const list = state.watchlist;
+  const disp = getDisplayWatchlist();
+  const list = disp.length ? disp : (state.watchlist || []);
   if (!list.length) return;
   const idx = list.findIndex(w => w.symbol === state.activeSymbol);
   const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
@@ -3802,7 +4183,8 @@ function stepWatchlistSymbol(delta) {
 function renderQuickSwitchBar() {
   const el = document.getElementById('quick-switch-bar');
   if (!el) return;
-  const list = state.watchlist || [];
+  const disp = getDisplayWatchlist();
+  const list = disp.length ? disp : (state.watchlist || []);
   if (!list.length) {
     el.style.display = 'none';
     return;
@@ -3815,10 +4197,10 @@ function renderQuickSwitchBar() {
         const q = state.quotes[w.symbol];
         const d = q ? dirClass(q.changePct) : 'flat';
         const active = w.symbol === state.activeSymbol ? 'active' : '';
-        const disp = pickDisplayName(w.symbol, q?.name, w.name).replace(/\s+Common.*$/i, '');
+        const dispName = pickDisplayName(w.symbol, q?.name, w.name).replace(/\s+Common.*$/i, '');
         return `
           <button type="button" class="qs-pill ${active}" data-qs-sym="${escHtml(w.symbol)}">
-            <span class="qs-name">${escHtml(disp)}</span>
+            <span class="qs-name">${escHtml(dispName)}</span>
             <span class="qs-chg mono text-${d}">${q ? fmtSigned(q.changePct, '%') : '--'}</span>
           </button>
         `;
@@ -3881,6 +4263,8 @@ function renderQuoteHero() {
     rsPct = +(Number(q.changePct) - Number(benchQ.changePct)).toFixed(2);
   }
   const hold = getHoldingSummaryForSymbol(state.activeSymbol);
+  const usEarn = state.brokerData?.symbol === state.activeSymbol ? state.brokerData?.usInsights?.earnings : null;
+  const showEarnPill = Boolean(usEarn && usEarn.daysUntil != null && usEarn.daysUntil >= 0 && usEarn.daysUntil <= 30);
 
   el.innerHTML = `
     <div class="quote-identity">
@@ -3907,10 +4291,11 @@ function renderQuoteHero() {
           ${state.statsExpanded ? '收合 ▴' : '明細 ▾'}
         </button>
       </div>
-      ${(rsPct != null || hold) ? `
+      ${(rsPct != null || hold || showEarnPill) ? `
         <div class="quote-meta-badges">
           ${rsPct != null ? `<span class="rs-hero-pill mono ${dirClass(rsPct)}" title="相對於 ${escHtml(benchQ.symbol)} 強弱差">${rsPct >= 0 ? '強於大盤' : '弱於大盤'} ${fmtSigned(rsPct, '%')}</span>` : ''}
           ${hold ? `<button type="button" class="hold-hero-pill mono ${dirClass(hold.pnl)}" id="btn-hero-holding" title="點擊查看完整持股損益明細">💼 持倉均價 ${fmtPrice(hold.avgCost)} · ${fmtSigned(hold.pnlPct, '%')}</button>` : ''}
+          ${showEarnPill ? `<button type="button" class="earn-hero-pill mono ${usEarn.daysUntil <= 10 ? 'urgent' : ''}" id="btn-hero-earnings" title="預計公布財報與華爾街籌碼明細">📅 財報倒數 ${usEarn.daysUntil}天 (${escHtml(usEarn.dateLabel.slice(5))})</button>` : ''}
         </div>
       ` : ''}
     </div>
@@ -3935,6 +4320,10 @@ function renderQuoteHero() {
   document.getElementById('btn-hero-holding')?.addEventListener('click', () => {
     if (window.innerWidth <= 960) switchMobileTab('portfolio');
     else switchView('portfolio');
+  });
+
+  document.getElementById('btn-hero-earnings')?.addEventListener('click', () => {
+    switchDetailTab('brokers');
   });
 
   document.getElementById('btn-toggle-watch')?.addEventListener('click', () => {
@@ -4056,7 +4445,10 @@ function renderAdvisorPanel() {
   const m = res.metrics || {};
   const pct = Math.max(2, Math.min(98, ((res.compositeScore + 100) / 200) * 100));
 
-  const toneIcon = t => (t === 'bull' ? '🟢' : t === 'bear' ? '🔴' : '🟡');
+  const toneDot = t => {
+    const cls = t === 'bull' ? 'bull' : t === 'bear' ? 'bear' : 'neutral';
+    return `<span class="tone-dot ${cls}" aria-hidden="true"></span>`;
+  };
   const toneCls = t => (t === 'bull' ? 'up' : t === 'bear' ? 'down' : 'flat');
 
   const isTw = isTwStockSymbol(sym);
@@ -4093,7 +4485,7 @@ function renderAdvisorPanel() {
                 <div class="res-chip ${d.tone}">
                   <div class="res-chip-top">
                     <span>${d.icon} ${escHtml(d.name)}</span>
-                    <span>${toneIcon(d.tone)} ${escHtml(d.status)}</span>
+                    <span class="res-chip-status">${toneDot(d.tone)}${escHtml(d.status)}</span>
                   </div>
                   <div class="res-chip-sub mono">${escHtml(d.headline)}</div>
                 </div>
@@ -4297,7 +4689,23 @@ function renderAdvisorPanel() {
         <span class="rr-stat-lbl">風險控管上限試算</span>
         <b style="color:var(--accent)">${escHtml(sizeTxt)}</b>
       </div>
+      <button type="button" class="rr-pair-btn" id="btn-rr-pair-alert">🔔 一鍵設定停損 (${fmtPrice(stop)}) ＋ 停利 (${fmtPrice(target)}) 雙警示</button>
     `;
+
+    document.getElementById('btn-rr-pair-alert')?.addEventListener('click', () => {
+      const isShortPlan = stop > entry && target < entry;
+      const r1 = createQuickPriceAlert(sym, stop, isShortPlan ? 'above' : 'below', '風報比停損', true);
+      const r2 = createQuickPriceAlert(sym, target, isShortPlan ? 'below' : 'above', '風報比停利', true);
+      if (r1 || r2) {
+        showToast(
+          '🔔 已建立停損＋停利雙警示',
+          `停損 ${fmtPrice(stop)} ／ 停利 ${fmtPrice(target)} 已加入即時監控`,
+          'info'
+        );
+      } else {
+        showToast('警示已存在', `停損 ${fmtPrice(stop)} 與停利 ${fmtPrice(target)} 均已設定`, 'info');
+      }
+    });
   };
 
   ['rr-entry', 'rr-stop', 'rr-target', 'rr-budget'].forEach(id => {
@@ -4650,7 +5058,7 @@ function updateAlertsData() {
               const condLabel = a.condition === 'above' ? '價格 ≥' : a.condition === 'below' ? '價格 ≤' : '漲跌幅 ≥ ±';
               return `
                 <tr>
-                  <td>
+                  <td style="cursor:pointer" data-alert-jump="${escHtml(a.symbol)}">
                     <div style="font-weight:700">${escHtml(q?.name || a.name || a.symbol)}</div>
                     <div class="mono text-muted" style="font-size:12px">${escHtml(a.symbol)}${a.note ? ` · ${escHtml(a.note)}` : ''}</div>
                   </td>
@@ -4669,6 +5077,10 @@ function updateAlertsData() {
         </table>
       `
       : `<div class="empty-state">尚未設定任何到價警示。左側表單可快速建立即時監控提醒。</div>`;
+
+    listWrap.querySelectorAll('[data-alert-jump]').forEach(td => {
+      td.addEventListener('click', () => selectSymbol(td.dataset.alertJump));
+    });
 
     listWrap.querySelectorAll('[data-rearm]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -4725,7 +5137,7 @@ function mountPortfolioView() {
   const el = document.getElementById('view-portfolio');
   if (!el) return;
   portfolioViewMounted = true;
-  const fx = Number(state.settings.usdTwd) || 32.5;
+  const fx = getEffectiveUsdTwd();
 
   el.innerHTML = `
     <div class="section-block cat-green" style="margin-bottom:18px">
@@ -4774,11 +5186,13 @@ function mountPortfolioView() {
           </div>
           <button type="submit" class="btn-primary" id="btn-pf-submit">加入持股部位</button>
           <div style="border-top:1px solid var(--border);padding-top:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-            <label class="text-secondary fs-sm" style="display:flex;align-items:center;gap:8px">
-              USD/TWD 匯率
-              <input id="input-fx" class="form-input mono" type="number" step="0.05" value="${fx}" style="width:96px;padding:8px 10px" />
-            </label>
+            <div class="text-secondary fs-sm" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span>USD/TWD</span>
+              <input id="input-fx" class="form-input mono" type="number" step="0.05" value="${fx}" style="width:88px;padding:7px 9px" />
+              <button type="button" class="btn-ghost ${state.settings.fxAuto !== false ? 'active' : ''}" id="btn-fx-auto" style="padding:5px 8px;font-size:12px">${state.settings.fxAuto !== false ? '✓ 即時匯率' : '🔄 同步即時'}</button>
+            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn-ghost" id="btn-copy-sync-pf">📱 跨裝置同步</button>
               <button type="button" class="btn-ghost" id="btn-export-backup">匯出備份</button>
               <label class="btn-ghost" style="cursor:pointer">
                 匯入備份
@@ -4902,9 +5316,27 @@ function mountPortfolioView() {
   document.getElementById('input-fx').addEventListener('change', e => {
     const val = Number(e.target.value);
     if (val > 10 && val < 60) {
+      state.settings.fxAuto = false;
       state.settings.usdTwd = val;
       store.saveSettings(state.settings);
       updatePortfolioData();
+    }
+  });
+
+  document.getElementById('btn-fx-auto')?.addEventListener('click', () => {
+    state.settings.fxAuto = true;
+    store.saveSettings(state.settings);
+    updatePortfolioData();
+    showToast('匯率已同步', `目前 USD/TWD 即時匯率 ${getEffectiveUsdTwd()}`, 'info');
+  });
+
+  document.getElementById('btn-copy-sync-pf')?.addEventListener('click', async () => {
+    try {
+      const url = buildSyncLink();
+      await copyTextToClipboard(url);
+      showToast('已複製跨裝置同步連結', '在手機或電腦開啟連結（或於設定頁貼入同步碼）即可還原持股與自選', 'info');
+    } catch (err) {
+      showToast('複製失敗', err.message, 'alert');
     }
   });
 
@@ -4932,6 +5364,7 @@ function mountPortfolioView() {
       applyFontScale(state.settings.fontScale || 'xl');
       showToast('匯入成功', '自選股、警示、持股與看盤設定已還原', 'info');
       renderWatchlist();
+      renderQuoteHero();
       updatePortfolioData();
       fetchQuotes();
     } catch (err) {
@@ -4943,7 +5376,17 @@ function mountPortfolioView() {
 function updatePortfolioData() {
   if (!portfolioViewMounted) return;
 
-  const fx = Number(state.settings.usdTwd) || 32.5;
+  const fx = getEffectiveUsdTwd();
+  const fxInputEl = document.getElementById('input-fx');
+  if (fxInputEl && state.settings.fxAuto !== false && document.activeElement !== fxInputEl) {
+    fxInputEl.value = fx;
+  }
+  const fxAutoBtn = document.getElementById('btn-fx-auto');
+  if (fxAutoBtn) {
+    fxAutoBtn.textContent = state.settings.fxAuto !== false ? '✓ 即時匯率' : '🔄 同步即時';
+    fxAutoBtn.classList.toggle('active', state.settings.fxAuto !== false);
+  }
+
   let totalCostTwd = 0;
   let totalMarketTwd = 0;
   let totalPnlTwd = 0;
@@ -4992,7 +5435,7 @@ function updatePortfolioData() {
       <div class="kpi-card">
         <div class="kpi-label">總資產市值（折合台幣）</div>
         <div class="kpi-value mono">NT$ ${fmtPrice(totalMarketTwd, 0)}</div>
-        <div class="kpi-sub text-muted">USD/TWD 匯率 ${fx}</div>
+        <div class="kpi-sub text-muted">USD/TWD ${state.settings.fxAuto !== false ? '即時匯率' : '手動匯率'} ${fx}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">總投入成本（股票）</div>
@@ -5107,6 +5550,7 @@ function bindNativeServerModal() {
   const refreshSel = document.getElementById('set-refresh-sec');
   const volSel = document.getElementById('set-vol-alert');
   const input = document.getElementById('input-api-base');
+  const syncInput = document.getElementById('input-sync-set');
 
   const open = () => {
     if (fontSel) fontSel.value = state.settings.fontScale || 'xl';
@@ -5114,6 +5558,7 @@ function bindNativeServerModal() {
     if (refreshSel) refreshSel.value = String(state.settings.refreshSec);
     if (volSel) volSel.value = state.settings.volumeAlertEnabled ? 'on' : 'off';
     if (input) input.value = getApiBase();
+    if (syncInput) syncInput.value = '';
     backdrop?.classList.remove('hidden');
   };
   const close = () => backdrop?.classList.add('hidden');
@@ -5122,6 +5567,24 @@ function bindNativeServerModal() {
   closeBtn?.addEventListener('click', close);
   backdrop?.addEventListener('click', e => {
     if (e.target === backdrop) close();
+  });
+
+  document.getElementById('btn-copy-sync-set')?.addEventListener('click', async () => {
+    try {
+      const url = buildSyncLink();
+      await copyTextToClipboard(url);
+      showToast('已複製跨裝置同步連結', '到另一台手機或電腦開啟連結（或貼入同步框）即可還原自選、持股與警示', 'info');
+    } catch (err) {
+      showToast('複製失敗', err.message, 'alert');
+    }
+  });
+
+  document.getElementById('btn-apply-sync-set')?.addEventListener('click', () => {
+    const raw = syncInput?.value || '';
+    if (applyImportedSyncCode(raw)) {
+      if (syncInput) syncInput.value = '';
+      close();
+    }
   });
 
   form?.addEventListener('submit', e => {
@@ -5138,6 +5601,7 @@ function bindNativeServerModal() {
       if (deskColorBtn) deskColorBtn.textContent = state.settings.colorMode === 'tw' ? '紅漲綠跌' : '綠漲紅跌';
       chartPanel?.setColorMode(state.settings.colorMode);
       perfChart?.setColorMode(state.settings.colorMode);
+      if (state.detailTab === 'advisor') renderAdvisorPanel();
     }
 
     if (refreshSel) {
@@ -5187,9 +5651,34 @@ function bindNativeServerModal() {
   }
 }
 
+// Check URL hash/query for one-tap cross-device sync token (#sync=PT2:...)
+let bootSyncResult = null;
+try {
+  const rawLoc = `${window.location.hash || ''}&${window.location.search || ''}`;
+  if (rawLoc.includes('sync=PT2')) {
+    bootSyncResult = store.importSyncCode(rawLoc);
+    state.watchlist = store.getWatchlist();
+    state.alerts = store.getAlerts();
+    state.portfolio = store.getPortfolio();
+    state.settings = store.getSettings();
+    document.documentElement.dataset.colorMode = state.settings.colorMode || 'tw';
+    applyFontScale(state.settings.fontScale || 'xl');
+    window.history.replaceState(null, '', window.location.pathname || '/');
+  }
+} catch (err) {
+  console.warn('Boot sync import failed:', err);
+}
+
 // Bootstrap (restoring all saved workspace state!)
 mountShell();
 bindNativeServerModal();
+if (bootSyncResult) {
+  showToast(
+    '✅ 已完成跨裝置同步',
+    `已載入自選 ${bootSyncResult.watchlistCount} 檔、持股 ${bootSyncResult.portfolioCount} 筆、警示 ${bootSyncResult.alertsCount} 筆`,
+    'info'
+  );
+}
 if (!needsRemoteApiBase() || getApiBase()) {
   // Priority 1: instant active quote + visible tab (zero 8-request browser queue congestion!)
   fetchActiveQuoteFast(state.activeSymbol);

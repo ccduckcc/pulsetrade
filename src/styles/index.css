@@ -21,8 +21,10 @@
 
   --up: #EF4444;
   --up-bg: rgba(239, 68, 68, 0.15);
+  --up-border: rgba(239, 68, 68, 0.34);
   --down: #10B981;
   --down-bg: rgba(16, 185, 129, 0.15);
+  --down-border: rgba(16, 185, 129, 0.34);
   --flat: #94A3B8;
   --flat-bg: rgba(148, 163, 184, 0.14);
 
@@ -37,8 +39,10 @@
 html[data-color-mode="us"] {
   --up: #10B981;
   --up-bg: rgba(16, 185, 129, 0.15);
+  --up-border: rgba(16, 185, 129, 0.34);
   --down: #EF4444;
   --down-bg: rgba(239, 68, 68, 0.15);
+  --down-border: rgba(239, 68, 68, 0.34);
 }
 
 *, *::before, *::after {
@@ -5257,13 +5261,13 @@ html, body {
 
 .rs-hero-pill.up {
   color: var(--up);
-  border-color: rgba(239, 68, 68, 0.3);
+  border-color: var(--up-border);
   background: var(--up-bg);
 }
 
 .rs-hero-pill.down {
   color: var(--down);
-  border-color: rgba(16, 185, 129, 0.3);
+  border-color: var(--down-border);
   background: var(--down-bg);
 }
 
@@ -5286,12 +5290,12 @@ html, body {
 }
 
 .res-chip.bull {
-  border-color: rgba(239, 68, 68, 0.28);
+  border-color: var(--up-border);
   background: linear-gradient(180deg, var(--up-bg) 0%, rgba(11, 14, 20, 0.85) 100%);
 }
 
 .res-chip.bear {
-  border-color: rgba(16, 185, 129, 0.28);
+  border-color: var(--down-border);
   background: linear-gradient(180deg, var(--down-bg) 0%, rgba(11, 14, 20, 0.85) 100%);
 }
 
@@ -5502,13 +5506,13 @@ html, body {
 
 .hold-pnl-pill.up {
   color: var(--up);
-  border-color: rgba(239, 68, 68, 0.3);
+  border-color: var(--up-border);
   background: var(--up-bg);
 }
 
 .hold-pnl-pill.down {
   color: var(--down);
-  border-color: rgba(16, 185, 129, 0.3);
+  border-color: var(--down-border);
   background: var(--down-bg);
 }
 
@@ -5529,13 +5533,13 @@ html, body {
 
 .hold-hero-pill.up {
   color: var(--up);
-  border-color: rgba(239, 68, 68, 0.35);
+  border-color: var(--up-border);
   background: var(--up-bg);
 }
 
 .hold-hero-pill.down {
   color: var(--down);
-  border-color: rgba(16, 185, 129, 0.35);
+  border-color: var(--down-border);
   background: var(--down-bg);
 }
 
@@ -5551,11 +5555,152 @@ html, body {
   margin-top: 2px;
 }
 
+/* =====================================================================
+   v12 Batch D: Color-Synced Tone Dots, US Wall Street Bar, Earnings Pill,
+   R:R Paired Alert Button, Cross-Device Sync & Mobile Swipe Feedback
+   ===================================================================== */
+.res-chip-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 
+.tone-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
 
+.tone-dot.bull {
+  background: var(--up);
+  box-shadow: 0 0 6px var(--up-border);
+}
 
+.tone-dot.bear {
+  background: var(--down);
+  box-shadow: 0 0 6px var(--down-border);
+}
 
+.tone-dot.neutral {
+  background: var(--amber);
+}
 
+.earn-hero-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: var(--amber-soft);
+  color: var(--amber);
+  transition: border-color 0.14s;
+}
 
+.earn-hero-pill.urgent {
+  color: var(--up);
+  border-color: var(--up-border);
+  background: var(--up-bg);
+}
 
+.earn-hero-pill:hover {
+  border-color: var(--accent);
+}
+
+.us-rating-bar {
+  display: flex;
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.16);
+  margin: 6px 0 4px;
+  gap: 2px;
+}
+
+.us-rating-bar .seg-buy {
+  background: var(--up);
+  height: 100%;
+}
+
+.us-rating-bar .seg-hold {
+  background: var(--amber);
+  height: 100%;
+}
+
+.us-rating-bar .seg-sell {
+  background: var(--down);
+  height: 100%;
+}
+
+.rr-pair-btn {
+  grid-column: 1 / -1;
+  width: 100%;
+  padding: 8px 12px;
+  margin-top: 2px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.rr-pair-btn:hover {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: var(--accent);
+}
+
+.sync-box {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sync-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.sync-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sync-row .form-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 8px 10px;
+}
+
+#quote-hero {
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+#quote-hero.swipe-flash-left {
+  transform: translateX(-6px);
+  opacity: 0.85;
+}
+
+#quote-hero.swipe-flash-right {
+  transform: translateX(6px);
+  opacity: 0.85;
+}
 

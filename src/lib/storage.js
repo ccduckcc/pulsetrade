@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS = {
   refreshSec: 5,
   soundEnabled: true,
   usdTwd: 32.5,
+  fxAuto: true,
   volumeAlertEnabled: true,
   volumeAlertRatio: 2.0,
   fontScale: 'xl', // 'normal' | 'lg' | 'xl' (default 2x ultra-legible mode)
@@ -199,4 +200,71 @@ export const store = {
       this.saveWorkspace({ ...DEFAULT_WORKSPACE, ...data.workspace });
     }
   },
+
+  encodeSyncCode() {
+    const payload = {
+      v: 2,
+      w: this.getWatchlist(),
+      a: this.getAlerts(),
+      p: this.getPortfolio(),
+      s: this.getSettings(),
+    };
+    return `PT2:${toBase64Url(JSON.stringify(payload))}`;
+  },
+
+  importSyncCode(raw) {
+    let text = String(raw || '').trim();
+    if (!text) throw new Error('請輸入或貼上同步碼');
+    const syncIdx = text.indexOf('sync=');
+    if (syncIdx >= 0) {
+      text = text.slice(syncIdx + 5).split('&')[0];
+      try {
+        text = decodeURIComponent(text);
+      } catch {
+        // keep extracted raw token if already unencoded
+      }
+    }
+    text = text.trim();
+    if (!text.startsWith('PT2:')) {
+      throw new Error('同步碼格式錯誤（需為 PT2: 開頭的同步碼或同步連結）');
+    }
+    const decodedJson = fromBase64Url(text.slice(4));
+    const data = JSON.parse(decodedJson);
+    if (!data || typeof data !== 'object' || data.v !== 2) {
+      throw new Error('同步碼內容無效或版本不相容');
+    }
+    if (Array.isArray(data.w) && data.w.length) this.saveWatchlist(data.w);
+    if (Array.isArray(data.a)) this.saveAlerts(data.a);
+    if (Array.isArray(data.p)) this.savePortfolio(data.p);
+    if (data.s && typeof data.s === 'object') {
+      this.saveSettings({ ...DEFAULT_SETTINGS, ...data.s });
+    }
+    return {
+      watchlistCount: Array.isArray(data.w) ? data.w.length : 0,
+      portfolioCount: Array.isArray(data.p) ? data.p.length : 0,
+      alertsCount: Array.isArray(data.a) ? data.a.length : 0,
+    };
+  },
 };
+
+function toBase64Url(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(b64u) {
+  let b64 = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+

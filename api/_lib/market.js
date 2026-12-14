@@ -2187,15 +2187,85 @@ async function getInstitutionalRow(code, isOtc = false) {
     return { date: t86Cache.date, row: t86Cache.map.get(code) || null };
   }
 
-  // TPEx OTC official 3-institutional daily buy/sell/net shares
+  // TPEx OTC official 3-institutional daily buy/sell/net shares (OpenAPI primary, legacy fallback)
   if (tpex3iCache.map.size && Date.now() - tpex3iCache.loadedAt < T86_TTL_MS) {
     return { date: tpex3iCache.date, row: tpex3iCache.map.get(code) || null };
   }
+
+  const pickKeyVal = (obj, candidates) => {
+    for (const k of candidates) {
+      if (obj[k] !== undefined && obj[k] !== '') return obj[k];
+    }
+    const normTargets = candidates.map(c => c.replace(/\s+/g, '').toLowerCase());
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === undefined || v === '') continue;
+      if (normTargets.includes(k.replace(/\s+/g, '').toLowerCase())) return v;
+    }
+    return null;
+  };
+
+  try {
+    const list = await fetchJsonWithTimeout(
+      'https://www.tpex.org.tw/openapi/v1/tpex_3insti_daily_trading',
+      {},
+      4800
+    );
+    if (Array.isArray(list) && list.length) {
+      const map = new Map();
+      let rawDate = '';
+      for (const r of list) {
+        const c = String(r.SecuritiesCompanyCode || '').trim();
+        if (!c) continue;
+        if (!rawDate && r.Date) {
+          const digits = String(r.Date).replace(/\D/g, '');
+          if (digits.length === 7) {
+            rawDate = String(Number(digits.slice(0, 3)) + 1911) + digits.slice(3);
+          } else if (digits.length >= 8) {
+            rawDate = digits.slice(0, 8);
+          }
+        }
+        const foreignBuy = Math.round((parseNum(pickKeyVal(r, ['ForeignInvestorsIncludeMainlandAreaInvestors-TotalBuy', 'Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Total Buy'])) || 0) / 1000);
+        const foreignSell = Math.round((parseNum(pickKeyVal(r, ['ForeignInvestorsIncludeMainlandAreaInvestors-TotalSell', 'Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Total Sell'])) || 0) / 1000);
+        const foreignDiffRaw = parseNum(pickKeyVal(r, ['ForeignInvestorsIncludeMainlandAreaInvestors-Difference', 'ForeignInvestorsInclude MainlandAreaInvestors-Difference', 'Foreign Investors include Mainland Area Investors (Foreign Dealers excluded)-Difference']));
+        const foreignNet = foreignDiffRaw != null ? Math.round(foreignDiffRaw / 1000) : (foreignBuy - foreignSell);
+
+        const trustBuy = Math.round((parseNum(pickKeyVal(r, ['SecuritiesInvestmentTrustCompanies-TotalBuy'])) || 0) / 1000);
+        const trustSell = Math.round((parseNum(pickKeyVal(r, ['SecuritiesInvestmentTrustCompanies-TotalSell'])) || 0) / 1000);
+        const trustDiffRaw = parseNum(pickKeyVal(r, ['SecuritiesInvestmentTrustCompanies-Difference']));
+        const trustNet = trustDiffRaw != null ? Math.round(trustDiffRaw / 1000) : (trustBuy - trustSell);
+
+        const dealerBuy = Math.round((parseNum(pickKeyVal(r, ['Dealers-TotalBuy'])) || 0) / 1000);
+        const dealerSell = Math.round((parseNum(pickKeyVal(r, ['Dealers-TotalSell'])) || 0) / 1000);
+        const dealerDiffRaw = parseNum(pickKeyVal(r, ['Dealers-Difference']));
+        const dealerNet = dealerDiffRaw != null ? Math.round(dealerDiffRaw / 1000) : (dealerBuy - dealerSell);
+
+        const totalBuy = foreignBuy + trustBuy + dealerBuy;
+        const totalSell = foreignSell + trustSell + dealerSell;
+        const totalDiffRaw = parseNum(pickKeyVal(r, ['TotalDifference']));
+        const totalNet = totalDiffRaw != null ? Math.round(totalDiffRaw / 1000) : (foreignNet + trustNet + dealerNet);
+
+        map.set(c, {
+          foreignBuy, foreignSell, foreignNet,
+          trustBuy, trustSell, trustNet,
+          dealerBuy, dealerSell, dealerNet,
+          totalBuy, totalSell, totalNet,
+        });
+      }
+      if (map.size) {
+        tpex3iCache = { date: rawDate, map, loadedAt: Date.now() };
+        return { date: tpex3iCache.date, row: map.get(code) || null };
+      }
+    }
+  } catch (err) {
+    console.warn('[TPEx 3insti OpenAPI] fetch failed:', err.message);
+  }
+
+  // Legacy TPEx fallback with tight 3s timeout
   try {
     const data = await fetchJsonWithTimeout(
       'https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&o=json&se=EW&t=D',
       {},
-      7500
+      3000
     );
     const list = data?.tables?.[0]?.data || data?.aaData || [];
     if (Array.isArray(list) && list.length) {
@@ -2231,7 +2301,7 @@ async function getInstitutionalRow(code, isOtc = false) {
       return { date: tpex3iCache.date, row: map.get(code) || null };
     }
   } catch (err) {
-    console.warn('[TPEx 3insti] fetch failed:', err.message);
+    console.warn('[TPEx 3insti] fallback failed:', err.message);
   }
   return { date: tpex3iCache.date, row: tpex3iCache.map.get(code) || null };
 }
@@ -2615,6 +2685,249 @@ function buildMarginAnalysis(row, institutional, dateLabel) {
   };
 }
 
+const usInsightsCache = new Map();
+const US_INSIGHTS_TTL_MS = 10 * 60 * 1000;
+
+function isUsEquitySymbol(upper) {
+  return (
+    !upper.endsWith('.TW') &&
+    !upper.endsWith('.TWO') &&
+    !upper.includes(':') &&
+    !upper.startsWith('^') &&
+    !upper.includes('=') &&
+    /^[A-Z][A-Z0-9.-]{0,6}$/.test(upper)
+  );
+}
+
+const US_RATING_ZH = {
+  'Strong Buy': '強力買進',
+  Buy: '買進',
+  Hold: '持有觀望',
+  Underperform: '偏空減碼',
+  Sell: '賣出',
+  'Strong Sell': '強力賣出',
+};
+
+const MONTH_ABBR = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+async function fetchNasdaqJson(path) {
+  return fetchJsonWithTimeout(
+    `https://api.nasdaq.com${path}`,
+    {
+      headers: {
+        Origin: 'https://www.nasdaq.com',
+        Referer: 'https://www.nasdaq.com/',
+      },
+    },
+    4500
+  );
+}
+
+async function fetchUsEquityInsights(symbol) {
+  const upper = String(symbol || '').trim().toUpperCase();
+  const hit = usInsightsCache.get(upper);
+  if (hit && Date.now() - hit.at < US_INSIGHTS_TTL_MS) {
+    return hit.data;
+  }
+
+  const enc = encodeURIComponent(upper);
+  const [targetRes, ratingRes, earnRes, shortRes, instRes] = await Promise.all([
+    fetchNasdaqJson(`/api/analyst/${enc}/targetprice`).catch(() => null),
+    fetchNasdaqJson(`/api/analyst/${enc}/ratings`).catch(() => null),
+    fetchNasdaqJson(`/api/analyst/${enc}/earnings-date`).catch(() => null),
+    fetchNasdaqJson(`/api/quote/${enc}/short-interest?assetclass=stocks`).catch(() => null),
+    fetchNasdaqJson(`/api/company/${enc}/institutional-holdings?limit=5&type=TOTAL&sortColumn=marketValue`).catch(() => null),
+  ]);
+
+  // 1. Analyst Targets & Consensus Rating
+  const co = targetRes?.data?.consensusOverview;
+  const ratingType = String(ratingRes?.data?.meanRatingType || '').trim();
+  let analyst = null;
+  if (co && (co.priceTarget != null || co.buy != null || co.hold != null || co.sell != null)) {
+    const buy = Number(co.buy) || 0;
+    const hold = Number(co.hold) || 0;
+    const sell = Number(co.sell) || 0;
+    const totalAnalysts = buy + hold + sell;
+    if (co.priceTarget > 0 || totalAnalysts > 0 || ratingType) {
+      analyst = {
+        targetMean: co.priceTarget != null ? +Number(co.priceTarget).toFixed(2) : null,
+        targetLow: co.lowPriceTarget != null ? +Number(co.lowPriceTarget).toFixed(2) : null,
+        targetHigh: co.highPriceTarget != null ? +Number(co.highPriceTarget).toFixed(2) : null,
+        buy,
+        hold,
+        sell,
+        totalAnalysts,
+        rating: ratingType || null,
+        ratingZh: US_RATING_ZH[ratingType] || ratingType || null,
+        summary: ratingRes?.data?.ratingsSummary || '',
+      };
+    }
+  } else if (ratingType) {
+    analyst = {
+      targetMean: null,
+      targetLow: null,
+      targetHigh: null,
+      buy: 0,
+      hold: 0,
+      sell: 0,
+      totalAnalysts: 0,
+      rating: ratingType,
+      ratingZh: US_RATING_ZH[ratingType] || ratingType,
+      summary: ratingRes?.data?.ratingsSummary || '',
+    };
+  }
+
+  // 2. Upcoming Earnings Date & Consensus EPS
+  let earnings = null;
+  const ed = earnRes?.data;
+  if (ed) {
+    const reportText = String(ed.reportText || '');
+    const announcement = String(ed.announcement || '');
+    let yr = null;
+    let mo = null;
+    let dy = null;
+
+    const mSlash = reportText.match(/\b(\d{2})\/(\d{2})\/(\d{4})\b/);
+    if (mSlash) {
+      mo = Number(mSlash[1]);
+      dy = Number(mSlash[2]);
+      yr = Number(mSlash[3]);
+    } else {
+      const mMonth = announcement.match(/([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})/);
+      if (mMonth) {
+        mo = MONTH_ABBR[mMonth[1].toLowerCase()] || null;
+        dy = Number(mMonth[2]);
+        yr = Number(mMonth[3]);
+      }
+    }
+
+    if (yr && mo && dy) {
+      const targetUtcMs = Date.UTC(yr, mo - 1, dy);
+      const now = new Date();
+      const todayUtcMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      const daysUntil = Math.round((targetUtcMs - todayUtcMs) / 86400000);
+      if (daysUntil >= -1 && daysUntil <= 365) {
+        const epsMatch = reportText.match(/consensus EPS forecast[^$]*\$(-?[\d.]+)/i);
+        const lyMatch = reportText.match(/same quarter last year[^$]*\$(-?[\d.]+)/i);
+        earnings = {
+          dateIso: `${yr}-${String(mo).padStart(2, '0')}-${String(dy).padStart(2, '0')}`,
+          dateLabel: `${yr}/${String(mo).padStart(2, '0')}/${String(dy).padStart(2, '0')}`,
+          daysUntil,
+          epsForecast: epsMatch ? +Number(epsMatch[1]).toFixed(2) : null,
+          lastYearEps: lyMatch ? +Number(lyMatch[1]).toFixed(2) : null,
+        };
+      }
+    }
+  }
+
+  // 3. Institutional Holdings (13F)
+  let institutional = null;
+  const instData = instRes?.data;
+  if (instData?.ownershipSummary) {
+    const sum = instData.ownershipSummary;
+    const ownershipPct = parseNum(String(sum.SharesOutstandingPCT?.value || '').replace('%', ''));
+    const totalSharesMillions = parseNum(sum.ShareoutstandingTotal?.value);
+    const totalHoldingsValueM = String(sum.TotalHoldingsValue?.value || '').trim();
+    const activeRows = instData.activePositions?.rows || [];
+    const nsRows = instData.newSoldOutPositions?.rows || [];
+
+    const findPos = (rows, label) => rows.find(r => String(r.positions || '').toLowerCase().includes(label));
+    const incRow = findPos(activeRows, 'increased');
+    const decRow = findPos(activeRows, 'decreased');
+    const newRow = findPos(nsRows, 'new');
+    const soldRow = findPos(nsRows, 'sold out');
+
+    const increasedHolders = parseNum(incRow?.holders);
+    const increasedShares = parseNum(incRow?.shares);
+    const decreasedHolders = parseNum(decRow?.holders);
+    const decreasedShares = parseNum(decRow?.shares);
+    const newHolders = parseNum(newRow?.holders);
+    const soldOutHolders = parseNum(soldRow?.holders);
+    const netSharesChange =
+      increasedShares != null && decreasedShares != null ? increasedShares - decreasedShares : null;
+
+    let verdict = '機構部位均衡';
+    let tone = 'neutral';
+    if (increasedShares != null && decreasedShares != null) {
+      if (increasedShares > decreasedShares * 1.1) {
+        verdict = '13F 機構淨加碼';
+        tone = 'bull';
+      } else if (decreasedShares > increasedShares * 1.1) {
+        verdict = '13F 機構淨減碼';
+        tone = 'bear';
+      }
+    }
+
+    const topHolders = (instData.holdingsTransactions?.table?.rows || []).slice(0, 5).map(r => ({
+      ownerName: r.ownerName || '--',
+      date: r.date || '--',
+      sharesHeld: parseNum(r.sharesHeld),
+      sharesChange: parseNum(r.sharesChange),
+      sharesChangePct: r.sharesChangePCT || '',
+      marketValue: r.marketValue || '',
+    }));
+
+    if (ownershipPct != null || topHolders.length) {
+      institutional = {
+        ownershipPct,
+        totalSharesMillions,
+        totalHoldingsValueM,
+        increasedHolders,
+        increasedShares,
+        decreasedHolders,
+        decreasedShares,
+        newHolders,
+        soldOutHolders,
+        netSharesChange,
+        verdict,
+        tone,
+        topHolders,
+      };
+    }
+  }
+
+  // 4. Short Interest
+  let shortInterest = null;
+  const sRows = shortRes?.data?.shortInterestTable?.rows;
+  if (Array.isArray(sRows) && sRows.length) {
+    const r0 = sRows[0];
+    const r1 = sRows[1];
+    const shares = parseNum(r0.interest);
+    const avgDailyVol = parseNum(r0.avgDailyShareVolume);
+    const dtcRaw = parseNum(r0.daysToCover);
+    const daysToCover = dtcRaw != null ? +Number(dtcRaw).toFixed(2) : null;
+    const prevShares = r1 ? parseNum(r1.interest) : null;
+    const changePct =
+      shares != null && prevShares > 0 ? +(((shares - prevShares) / prevShares) * 100).toFixed(2) : null;
+    const shortPctOfShares =
+      shares > 0 && institutional?.totalSharesMillions > 0
+        ? +((shares / (institutional.totalSharesMillions * 1e6)) * 100).toFixed(2)
+        : null;
+
+    if (shares != null || daysToCover != null) {
+      shortInterest = {
+        settlementDate: r0.settlementDate || '',
+        shares,
+        avgDailyVol,
+        daysToCover,
+        changePct,
+        shortPctOfShares,
+      };
+    }
+  }
+
+  if (!analyst && !earnings && !shortInterest && !institutional) {
+    return null;
+  }
+
+  const result = { analyst, earnings, shortInterest, institutional };
+  usInsightsCache.set(upper, { data: result, at: Date.now() });
+  return result;
+}
+
 export async function getBrokerFlow(symbol, period = '1') {
   const upper = symbol.trim().toUpperCase();
   const safePeriod = BROKER_PERIOD_LABEL[period] ? period : '1';
@@ -2623,17 +2936,38 @@ export async function getBrokerFlow(symbol, period = '1') {
   const isTwEquity = isTwListed || isTwOtc;
 
   if (!isTwEquity) {
+    if (isUsEquitySymbol(upper)) {
+      const usInsights = await fetchUsEquityInsights(upper);
+      if (usInsights) {
+        return {
+          symbol: upper,
+          supported: true,
+          marketType: 'US',
+          period: safePeriod,
+          periodLabel: BROKER_PERIOD_LABEL[safePeriod],
+          buyers: [],
+          sellers: [],
+          summary: null,
+          institutional: null,
+          margin: null,
+          usInsights,
+          timestamp: Date.now(),
+        };
+      }
+    }
+
     return {
       symbol: upper,
       supported: false,
       period: safePeriod,
       periodLabel: BROKER_PERIOD_LABEL[safePeriod],
-      reason: '三大法人與券商分點買賣超為台灣上市櫃個股 / ETF 專屬籌碼資料，美股與期貨不提供分點與三大法人明細。',
+      reason: 'ETF、指數與期貨不提供個股券商分點、三大法人或 13F 機構分析師目標價明細。',
       buyers: [],
       sellers: [],
       summary: null,
       institutional: null,
       margin: null,
+      usInsights: null,
       timestamp: Date.now(),
     };
   }
