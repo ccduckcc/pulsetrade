@@ -2449,6 +2449,172 @@ function buildInstitutionalTrend(todayRow, history, dateLabel) {
   };
 }
 
+const marginCodeCache = new Map();
+let twseMarginCache = { map: new Map(), loadedAt: 0 };
+const MARGIN_TTL_MS = 10 * 60 * 1000;
+
+async function fetchMoneyDjMarginRow(code) {
+  const hit = marginCodeCache.get(code);
+  if (hit && Date.now() - hit.at < MARGIN_TTL_MS) {
+    return { date: hit.date, row: hit.row };
+  }
+
+  for (const host of BROKER_HOSTS) {
+    try {
+      const url = `https://${host}/z/zc/zcn/zcn_${encodeURIComponent(code)}.djhtm`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { 'User-Agent': UA, Accept: 'text/html,*/*' },
+      });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const html = new TextDecoder('big5').decode(await res.arrayBuffer());
+      const trs = [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
+      for (const m of trs) {
+        const cells = [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(c =>
+          c[1].replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim()
+        );
+        if (cells.length >= 15 && /^\d{2,3}\/\d{2}\/\d{2}$/.test(cells[0])) {
+          const [ry, rm, rd] = cells[0].split('/');
+          const dateStr = `${Number(ry) + 1911}/${rm}/${rd}`;
+          const mBuy = Math.round(parseNum(cells[1]) || 0);
+          const mSell = Math.round(parseNum(cells[2]) || 0);
+          const mBal = Math.round(parseNum(cells[4]) || 0);
+          const mChg = Math.round(parseNum(cells[5]) || 0);
+          const mLimit = Math.round(parseNum(cells[6]) || 0);
+          const mUse = parseNum(String(cells[7] || '').replace('%', ''));
+          const sSell = Math.round(parseNum(cells[8]) || 0);
+          const sBuy = Math.round(parseNum(cells[9]) || 0);
+          const sBal = Math.round(parseNum(cells[11]) || 0);
+          const sChg = Math.round(parseNum(cells[12]) || 0);
+          const offset = Math.round(parseNum(cells[14]) || 0);
+          const row = {
+            marginBuy: mBuy,
+            marginSell: mSell,
+            marginPrev: mBal - mChg,
+            marginBalance: mBal,
+            marginChange: mChg,
+            marginLimit: mLimit,
+            marginUsePct: mUse != null ? +Number(mUse).toFixed(2) : (mLimit > 0 ? +((mBal / mLimit) * 100).toFixed(2) : null),
+            shortBuy: sBuy,
+            shortSell: sSell,
+            shortPrev: sBal - sChg,
+            shortBalance: sBal,
+            shortChange: sChg,
+            offsetting: offset,
+          };
+          marginCodeCache.set(code, { date: dateStr, row, at: Date.now() });
+          return { date: dateStr, row };
+        }
+      }
+    } catch {
+      // Try next MoneyDJ mirror
+    }
+  }
+  return hit ? { date: hit.date, row: hit.row } : { date: '', row: null };
+}
+
+async function getMarginRow(code, isTwOtc) {
+  const mdj = await fetchMoneyDjMarginRow(code);
+  if (mdj?.row) return mdj;
+
+  // Fallback for TWSE stocks via MI_MARGN OpenAPI
+  if (!isTwOtc) {
+    if (twseMarginCache.map.size && Date.now() - twseMarginCache.loadedAt < MARGIN_TTL_MS) {
+      return { date: '', row: twseMarginCache.map.get(code) || null };
+    }
+    try {
+      const list = await fetchJsonWithTimeout('https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN', {}, 6500);
+      if (Array.isArray(list) && list.length) {
+        const map = new Map();
+        for (const r of list) {
+          const c = String(r['股票代號'] || '').trim();
+          if (!c) continue;
+          const mBuy = Math.round(parseNum(r['融資買進']) || 0);
+          const mSell = Math.round(parseNum(r['融資賣出']) || 0);
+          const mPrev = Math.round(parseNum(r['融資前日餘額']) || 0);
+          const mBal = Math.round(parseNum(r['融資今日餘額']) || 0);
+          const mLimit = Math.round(parseNum(r['融資限額']) || 0);
+          const sBuy = Math.round(parseNum(r['融券買進']) || 0);
+          const sSell = Math.round(parseNum(r['融券賣出']) || 0);
+          const sPrev = Math.round(parseNum(r['融券前日餘額']) || 0);
+          const sBal = Math.round(parseNum(r['融券今日餘額']) || 0);
+          const offset = Math.round(parseNum(r['資券互抵']) || 0);
+          map.set(c, {
+            marginBuy: mBuy,
+            marginSell: mSell,
+            marginPrev: mPrev,
+            marginBalance: mBal,
+            marginChange: mBal - mPrev,
+            marginLimit: mLimit,
+            marginUsePct: mLimit > 0 ? +((mBal / mLimit) * 100).toFixed(2) : null,
+            shortBuy: sBuy,
+            shortSell: sSell,
+            shortPrev: sPrev,
+            shortBalance: sBal,
+            shortChange: sBal - sPrev,
+            offsetting: offset,
+          });
+        }
+        twseMarginCache = { map, loadedAt: Date.now() };
+        return { date: '', row: map.get(code) || null };
+      }
+    } catch (err) {
+      console.warn('[MARGIN TWSE] fetch failed:', err.message);
+    }
+    return { date: '', row: twseMarginCache.map.get(code) || null };
+  }
+
+  return { date: '', row: null };
+}
+
+function buildMarginAnalysis(row, institutional, dateLabel) {
+  if (!row) return null;
+  const shortMarginRatio = row.marginBalance > 0
+    ? +((row.shortBalance / row.marginBalance) * 100).toFixed(2)
+    : 0;
+  const instNet = institutional?.totalNet ?? null;
+  const mc = row.marginChange;
+  const sc = row.shortChange;
+
+  let verdict = '資券結構平穩';
+  let tone = 'neutral';
+  let summary = `融資${mc >= 0 ? '增加' : '減少'} ${Math.abs(mc).toLocaleString()} 張、融券${sc >= 0 ? '增加' : '回補'} ${Math.abs(sc).toLocaleString()} 張，散戶與放空籌碼變化溫和。`;
+
+  if (shortMarginRatio >= 20 && sc > 0) {
+    verdict = '高券資比軋空警戒';
+    tone = 'bull';
+    summary = `券資比達 ${shortMarginRatio}% 且空單續增 +${sc.toLocaleString()} 張，若法人回補買進易觸發軋空行情。`;
+  } else if (instNet !== null && instNet > 0 && mc < 0) {
+    verdict = '法人買＋融資減（籌碼沉澱）';
+    tone = 'bull';
+    summary = `三大法人買超 +${instNet.toLocaleString()} 張，同時散戶融資減少 ${Math.abs(mc).toLocaleString()} 張，浮額有效清洗轉入大戶手中，籌碼結構強健。`;
+  } else if (instNet !== null && instNet < 0 && mc > 0) {
+    verdict = '法人賣＋融資增（籌碼凌亂）';
+    tone = 'bear';
+    summary = `三大法人賣超 ${instNet.toLocaleString()} 張，但散戶融資逆勢進場 +${mc.toLocaleString()} 張接盤，需提防融資多殺多壓力。`;
+  } else if (mc < 0 && sc <= 0) {
+    verdict = '融資退場洗盤';
+    tone = 'neutral';
+    summary = `融資水位下降 ${Math.abs(mc).toLocaleString()} 張（餘額 ${row.marginBalance.toLocaleString()} 張），市場槓桿降溫，籌碼趨於安定。`;
+  } else if (mc > 0 && (row.marginUsePct || 0) >= 25) {
+    verdict = '高融資水位留意震盪';
+    tone = 'bear';
+    summary = `融資單日大增 +${mc.toLocaleString()} 張、使用率達 ${row.marginUsePct}%，高槓桿籌碼偏多容易放大盤中震盪。`;
+  }
+
+  return {
+    ...row,
+    date: dateLabel || '',
+    shortMarginRatio,
+    verdict,
+    tone,
+    summary,
+  };
+}
+
 export async function getBrokerFlow(symbol, period = '1') {
   const upper = symbol.trim().toUpperCase();
   const safePeriod = BROKER_PERIOD_LABEL[period] ? period : '1';
@@ -2467,15 +2633,17 @@ export async function getBrokerFlow(symbol, period = '1') {
       sellers: [],
       summary: null,
       institutional: null,
+      margin: null,
       timestamp: Date.now(),
     };
   }
 
   const code = upper.replace(/\.TWO?$/, '');
 
-  // Fetch official TWSE/TPEx daily buy/sell/net lots + multi-day institutional history in parallel with broker HTML
+  // Fetch official TWSE/TPEx daily buy/sell/net lots + history + margin balance in parallel with broker HTML
   const instPromise = getInstitutionalRow(code, isTwOtc);
   const instHistPromise = fetchInstitutionalHistory(code);
+  const marginPromise = getMarginRow(code, isTwOtc);
 
   let html = '';
   let usedHost = '';
@@ -2503,11 +2671,12 @@ export async function getBrokerFlow(symbol, period = '1') {
     }
   }
 
-  const [instRes, instHist] = await Promise.all([instPromise, instHistPromise]);
+  const [instRes, instHist, marginRes] = await Promise.all([instPromise, instHistPromise, marginPromise]);
   const instDate = instRes.date && instRes.date.length >= 8
     ? `${instRes.date.slice(0, 4)}/${instRes.date.slice(4, 6)}/${instRes.date.slice(6, 8)}`
     : '';
   const institutional = buildInstitutionalTrend(instRes.row, instHist, instDate);
+  const margin = buildMarginAnalysis(marginRes?.row, institutional, marginRes?.date || instDate);
 
   if (!html) {
     return {
@@ -2520,6 +2689,7 @@ export async function getBrokerFlow(symbol, period = '1') {
       sellers: [],
       summary: null,
       institutional,
+      margin,
       timestamp: Date.now(),
     };
   }
@@ -2623,6 +2793,7 @@ export async function getBrokerFlow(symbol, period = '1') {
       bias: majorNet > 0 ? '主力偏多吃貨' : (majorNet < 0 ? '主力偏空調節' : '主力多空平衡'),
     },
     institutional,
+    margin,
     timestamp: Date.now(),
   };
 }

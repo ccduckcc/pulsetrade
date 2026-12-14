@@ -506,6 +506,9 @@ function detectMarketEvents() {
 function getAllTrackedSymbols() {
   const set = new Set();
   TICKER_BAR_SYMBOLS.forEach(t => set.add(t.symbol));
+  set.add('2330.TW');
+  set.add('TSM');
+  set.add('TWD=X');
   state.watchlist.forEach(w => set.add(w.symbol));
   state.alerts.forEach(a => set.add(a.symbol));
   state.portfolio.forEach(p => set.add(p.symbol));
@@ -2367,6 +2370,7 @@ function renderBrokersPanel() {
 
   const sum = data?.summary;
   const inst = data?.institutional;
+  const margin = data?.margin;
   const buyers = data?.buyers || [];
   const sellers = data?.sellers || [];
   const instSeries = state.instChartSeries || 'total';
@@ -2552,6 +2556,50 @@ function renderBrokersPanel() {
                 </div>
               </div>
             ` : ''}
+          </div>
+        </div>
+      ` : ''}
+
+      ${margin ? `
+        <!-- 融資融券籌碼（散戶 vs 法人對照） -->
+        <div class="section-block cat-amber">
+          <div class="section-block-head">
+            <span class="section-block-title">💳 融資融券籌碼（散戶 vs 法人對照）</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${margin.date ? `<span class="source-badge">官方 ${escHtml(margin.date)}</span>` : ''}
+              <span class="trend-pill ${margin.tone}">${escHtml(margin.verdict)}</span>
+            </div>
+          </div>
+          <div class="section-block-body">
+            <div class="inst-trend-box ${margin.tone}">
+              <div class="inst-trend-summary">${escHtml(margin.summary)}</div>
+            </div>
+            <div class="ob-metrics-grid mono">
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">融資餘額 / 增減</div>
+                <div class="ob-metric-val">${margin.marginBalance.toLocaleString()} 張</div>
+                <div class="ob-metric-sub text-${dirClass(margin.marginChange)}">
+                  較前日 ${margin.marginChange > 0 ? '+' : ''}${margin.marginChange.toLocaleString()} 張（買 ${margin.marginBuy.toLocaleString()} / 賣 ${margin.marginSell.toLocaleString()}）
+                </div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">融券餘額 / 增減</div>
+                <div class="ob-metric-val">${margin.shortBalance.toLocaleString()} 張</div>
+                <div class="ob-metric-sub text-${dirClass(margin.shortChange)}">
+                  較前日 ${margin.shortChange > 0 ? '+' : ''}${margin.shortChange.toLocaleString()} 張（賣 ${margin.shortSell.toLocaleString()} / 買 ${margin.shortBuy.toLocaleString()}）
+                </div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">券資比 (軋空指標)</div>
+                <div class="ob-metric-val ${margin.shortMarginRatio >= 20 ? 'text-up' : ''}">${margin.shortMarginRatio}%</div>
+                <div class="ob-metric-sub">${margin.shortMarginRatio >= 20 ? '偏高：具潛在軋空動能' : '正常水位（< 20%）'}</div>
+              </div>
+              <div class="ob-metric-card">
+                <div class="ob-metric-label">融資使用率 / 當沖互抵</div>
+                <div class="ob-metric-val">${margin.marginUsePct != null ? `${margin.marginUsePct}%` : '--'}</div>
+                <div class="ob-metric-sub">資券互抵 ${(margin.offsetting || 0).toLocaleString()} 張</div>
+              </div>
+            </div>
           </div>
         </div>
       ` : ''}
@@ -3473,11 +3521,71 @@ function renderDetailTabBadges() {
   }
 }
 
+function getHoldingSummaryForSymbol(symbol) {
+  const upper = String(symbol || '').toUpperCase();
+  const rows = (state.portfolio || []).filter(p => String(p.symbol || '').toUpperCase() === upper);
+  if (!rows.length) return null;
+
+  const q = state.quotes[upper] || state.quotes[symbol];
+  const isFut = !!FUTURES_MULTIPLIER[upper];
+  const mult = isFut ? FUTURES_MULTIPLIER[upper] : 1;
+
+  let totalCostBase = 0;
+  let totalPnl = 0;
+  let totalQty = 0;
+  let weightedCost = 0;
+  let firstSide = rows[0].side || 'LONG';
+
+  for (const r of rows) {
+    const qty = Number(r.qty || 0);
+    const avgCost = Number(r.avgCost || 0);
+    if (qty <= 0 || avgCost <= 0) continue;
+    const sign = r.side === 'SHORT' ? -1 : 1;
+    const currPrice = q?.price ?? avgCost;
+    totalQty += qty;
+    weightedCost += avgCost * qty;
+    totalCostBase += avgCost * qty * mult;
+    totalPnl += (currPrice - avgCost) * qty * mult * sign;
+  }
+
+  if (totalQty <= 0) return null;
+  const avgCost = +(weightedCost / totalQty).toFixed(2);
+  const pnlPct = totalCostBase > 0 ? +((totalPnl / totalCostBase) * 100).toFixed(2) : 0;
+  return {
+    qty: totalQty,
+    avgCost,
+    pnl: +totalPnl.toFixed(2),
+    pnlPct,
+    side: firstSide,
+    isFut,
+    hasLivePrice: q?.price != null,
+  };
+}
+
 // Renderers
 function renderTickerStrip() {
   const el = document.getElementById('ticker-strip');
   if (!el) return;
-  el.innerHTML = TICKER_BAR_SYMBOLS.map(item => {
+
+  let adrHtml = '';
+  const qTw = state.quotes['2330.TW'];
+  const qAdr = state.quotes['TSM'];
+  const qFx = state.quotes['TWD=X'];
+  const fx = qFx?.price || Number(state.settings.usdTwd) || 32.5;
+  if (qTw?.price > 0 && qAdr?.price > 0 && fx > 0) {
+    const impliedTwd = (qAdr.price * fx) / 5;
+    const premPct = +(((impliedTwd - qTw.price) / qTw.price) * 100).toFixed(2);
+    const premDir = dirClass(premPct);
+    const targetSym = state.activeSymbol === 'TSM' ? '2330.TW' : 'TSM';
+    adrHtml = `
+      <button class="ticker-pill adr-premium-pill" data-select="${escHtml(targetSym)}" title="台積ADR $${fmtPrice(qAdr.price)} × 匯率 ${fx.toFixed(2)} ÷ 5 = 折合台幣 NT$ ${fmtPrice(impliedTwd, 0)} vs 台積電現貨 NT$ ${fmtPrice(qTw.price, 0)}">
+        <span class="ticker-pill-name">台積ADR${premPct >= 0 ? '溢價' : '折價'}</span>
+        <span class="ticker-pill-chg mono ${premDir}">${fmtSigned(premPct, '%')}</span>
+      </button>
+    `;
+  }
+
+  el.innerHTML = adrHtml + TICKER_BAR_SYMBOLS.map(item => {
     const q = state.quotes[item.symbol];
     const d = q ? dirClass(q.change) : 'flat';
     const active = state.activeSymbol === item.symbol ? 'active' : '';
@@ -3534,6 +3642,7 @@ function renderWatchRowHtml(item, editOpts = null) {
   const sessClass = q?.session === 'NIGHT' ? 'night' : (q?.session === 'REGULAR' ? 'live' : '');
   const sessLabel = q?.sessionLabel || item.market;
   const isHotVol = !!state.hotVolumeSymbols[item.symbol];
+  const hold = getHoldingSummaryForSymbol(item.symbol);
 
   let rangeHtml = '';
   if (q && q.high > q.low && q.price != null) {
@@ -3555,6 +3664,7 @@ function renderWatchRowHtml(item, editOpts = null) {
         <div class="watch-sym mono">
           <span>${escHtml(item.symbol)}</span>
           <span class="session-tag ${sessClass}">${escHtml(sessLabel)}</span>
+          ${hold ? `<span class="hold-pnl-pill ${dirClass(hold.pnlPct)}">持倉 ${fmtSigned(hold.pnlPct, '%')}</span>` : ''}
         </div>
         ${rangeHtml}
       </div>
@@ -3770,6 +3880,7 @@ function renderQuoteHero() {
   if (q?.changePct != null && benchQ?.changePct != null && benchQ.symbol !== state.activeSymbol) {
     rsPct = +(Number(q.changePct) - Number(benchQ.changePct)).toFixed(2);
   }
+  const hold = getHoldingSummaryForSymbol(state.activeSymbol);
 
   el.innerHTML = `
     <div class="quote-identity">
@@ -3792,11 +3903,16 @@ function renderQuoteHero() {
         <span class="quote-change-pill mono ${d}">
           ${q ? `${fmtSigned(q.change)} (${fmtSigned(q.changePct, '%')})` : '--'}
         </span>
-        ${rsPct != null ? `<span class="rs-hero-pill mono ${dirClass(rsPct)}" title="相對於 ${escHtml(benchQ.symbol)} 強弱差">${rsPct >= 0 ? '強於大盤' : '弱於大盤'} ${fmtSigned(rsPct, '%')}</span>` : ''}
         <button type="button" class="btn-ghost mobile-stats-btn" id="btn-toggle-stats">
           ${state.statsExpanded ? '收合 ▴' : '明細 ▾'}
         </button>
       </div>
+      ${(rsPct != null || hold) ? `
+        <div class="quote-meta-badges">
+          ${rsPct != null ? `<span class="rs-hero-pill mono ${dirClass(rsPct)}" title="相對於 ${escHtml(benchQ.symbol)} 強弱差">${rsPct >= 0 ? '強於大盤' : '弱於大盤'} ${fmtSigned(rsPct, '%')}</span>` : ''}
+          ${hold ? `<button type="button" class="hold-hero-pill mono ${dirClass(hold.pnl)}" id="btn-hero-holding" title="點擊查看完整持股損益明細">💼 持倉均價 ${fmtPrice(hold.avgCost)} · ${fmtSigned(hold.pnlPct, '%')}</button>` : ''}
+        </div>
+      ` : ''}
     </div>
 
     <div class="quote-stats mono ${state.statsExpanded ? '' : 'mobile-collapsed'}">
@@ -3814,6 +3930,11 @@ function renderQuoteHero() {
   document.getElementById('btn-toggle-stats')?.addEventListener('click', () => {
     state.statsExpanded = !state.statsExpanded;
     renderQuoteHero();
+  });
+
+  document.getElementById('btn-hero-holding')?.addEventListener('click', () => {
+    if (window.innerWidth <= 960) switchMobileTab('portfolio');
+    else switchView('portfolio');
   });
 
   document.getElementById('btn-toggle-watch')?.addEventListener('click', () => {
@@ -4767,6 +4888,8 @@ function mountPortfolioView() {
       store.savePortfolio(state.portfolio);
       resetForm();
       updatePortfolioData();
+      renderWatchlist();
+      renderQuoteHero();
       fetchQuotes();
     } catch (err) {
       showToast('新增失敗', err.message, 'alert');
@@ -4960,6 +5083,8 @@ function updatePortfolioData() {
         state.portfolio = state.portfolio.filter(p => p.id !== btn.dataset.delPf);
         store.savePortfolio(state.portfolio);
         updatePortfolioData();
+        renderWatchlist();
+        renderQuoteHero();
       });
     });
   }
