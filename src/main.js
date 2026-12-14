@@ -1,6 +1,6 @@
 import './styles/index.css';
 import { computeAllIndicators } from './lib/indicators.js';
-import { evaluateSignals } from './lib/signals.js';
+import { evaluateSignals, evaluateResonanceDecision } from './lib/signals.js';
 import { store, inferMarketCategory } from './lib/storage.js';
 import { playAlertChime, requestNotificationPermission, sendBrowserNotification } from './lib/sound.js';
 import { ChartPanel } from './components/ChartPanel.js';
@@ -669,17 +669,28 @@ async function fetchHistory(symbol = state.activeSymbol, interval = state.interv
 
     state.history = data;
     const bars = data.bars || [];
-    state.indicators = computeAllIndicators(bars);
+    state.indicators = computeAllIndicators(bars, interval);
     state.signal = evaluateSignals(bars, state.indicators);
 
     if (data.quote) {
-      state.quotes[symbol] = data.quote;
+      mergeIncomingQuotes({ [symbol]: data.quote });
+    }
+    if ((data.week52High != null || data.week52Low != null) && state.quotes[symbol]) {
+      if (state.quotes[symbol].week52High == null && data.week52High != null) {
+        state.quotes[symbol].week52High = data.week52High;
+      }
+      if (state.quotes[symbol].week52Low == null && data.week52Low != null) {
+        state.quotes[symbol].week52Low = data.week52Low;
+      }
+    }
+    if (data.quote || data.week52High != null || data.week52Low != null) {
       renderQuoteHero();
       renderWatchlist();
       renderTickerStrip();
     }
 
     if (chartPanel) {
+      chartPanel.setLevels(state.signal?.levels || null);
       chartPanel.setData(bars, state.indicators, interval);
     }
 
@@ -711,6 +722,7 @@ async function fetchNews(symbol = state.activeSymbol, force = false) {
     renderDetailTabBadges();
     renderEventBanner();
     if (state.detailTab === 'news') renderNewsPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
     return;
   }
 
@@ -740,6 +752,7 @@ async function fetchNews(symbol = state.activeSymbol, force = false) {
     renderDetailTabBadges();
     renderEventBanner();
     renderNewsPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
   }
 }
 
@@ -833,6 +846,7 @@ async function fetchPerformance(symbol = state.activeSymbol, silent = false, for
     state.loadingPerf = false;
     syncLiveQuoteIntoPerf();
     renderPerfPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
     return;
   }
 
@@ -856,6 +870,7 @@ async function fetchPerformance(symbol = state.activeSymbol, silent = false, for
   } finally {
     state.loadingPerf = false;
     renderPerfPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
   }
 }
 
@@ -867,6 +882,7 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
     state.loadingBrokers = false;
     renderDetailTabBadges();
     if (state.detailTab === 'brokers') renderBrokersPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
     return;
   }
 
@@ -891,6 +907,7 @@ async function fetchBrokers(symbol = state.activeSymbol, period = state.brokerPe
     state.loadingBrokers = false;
     renderDetailTabBadges();
     if (state.detailTab === 'brokers') renderBrokersPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
   }
 }
 
@@ -904,6 +921,7 @@ async function fetchTrend(symbol = state.activeSymbol, force = false) {
     }
     renderDetailTabBadges();
     if (state.detailTab === 'trend') renderTrendPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
     return;
   }
 
@@ -931,6 +949,7 @@ async function fetchTrend(symbol = state.activeSymbol, force = false) {
     state.loadingTrend = false;
     renderDetailTabBadges();
     if (state.detailTab === 'trend') renderTrendPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
   }
 }
 
@@ -941,6 +960,7 @@ async function fetchFinancials(symbol = state.activeSymbol, force = false) {
     state.loadingFinancials = false;
     renderDetailTabBadges();
     if (state.detailTab === 'financials') renderFinancialsPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
     return;
   }
 
@@ -969,15 +989,26 @@ async function fetchFinancials(symbol = state.activeSymbol, force = false) {
     state.loadingFinancials = false;
     renderDetailTabBadges();
     if (state.detailTab === 'financials') renderFinancialsPanel();
+    if (state.detailTab === 'advisor') renderAdvisorPanel();
   }
 }
 
 // On-demand loader: only fetches the tab the user is actually viewing (zero 8-request stampede!)
 function ensureTabData(tab, force = false) {
   const sym = state.activeSymbol;
-  if (tab === 'chart' || tab === 'advisor' || tab === 'orderbook') {
+  if (tab === 'chart' || tab === 'orderbook') {
     if (force || state.history?.symbol !== sym || state.history?.interval !== state.interval) {
       fetchHistory(sym, state.interval);
+    }
+  } else if (tab === 'advisor') {
+    if (force || state.history?.symbol !== sym || state.history?.interval !== state.interval) {
+      fetchHistory(sym, state.interval);
+    }
+    if (force || state.trendData?.symbol !== sym) fetchTrend(sym, force);
+    if (force || state.perfData?.symbol !== sym) fetchPerformance(sym, false, force);
+    if (force || state.newsData?.symbol !== sym) fetchNews(sym, force);
+    if (isTwStockSymbol(sym) && (force || state.brokerData?.symbol !== sym)) {
+      fetchBrokers(sym, state.brokerPeriod, force);
     }
   } else if (tab === 'perf') {
     if (force || state.perfData?.symbol !== sym) {
@@ -1356,6 +1387,8 @@ function mountShell() {
                       <span class="sub-item-tag">指標</span>
                       <div class="overlay-group ${state.indDrawerOpen ? 'mobile-expanded' : ''}" id="overlay-group">
                         <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA/月線</button>
+                        <button class="ind-btn ${state.overlays.vwap !== false ? 'active' : ''}" data-ind="vwap">VWAP均價</button>
+                        <button class="ind-btn ${state.overlays.levels !== false ? 'active' : ''}" data-ind="levels">支撐壓力</button>
                         <button class="ind-btn ${state.overlays.bb ? 'active' : ''}" data-ind="bb">布林</button>
                         <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
                         <button class="ind-btn ${state.overlays.rsi ? 'active' : ''}" data-ind="rsi">RSI</button>
@@ -3324,6 +3357,75 @@ function updateAlertBadge() {
   if (badge) badge.textContent = String(activeCount);
 }
 
+function getBenchmarkQuoteForSymbol(symbol) {
+  const upper = String(symbol || '').toUpperCase();
+  if (!upper || upper.startsWith('^')) return null;
+  if (upper.endsWith('.TW') || upper.endsWith('.TWO') || upper.includes(':')) {
+    return state.quotes['^TWII'] || null;
+  }
+  return state.quotes['^GSPC'] || null;
+}
+
+function createQuickPriceAlert(symbol, target, condition, note = '') {
+  const numTarget = Number(target);
+  if (!symbol || !Number.isFinite(numTarget) || numTarget <= 0) {
+    showToast('無法建立警示', '參考價位尚未就緒，請稍後再試', 'alert');
+    return;
+  }
+  const q = state.quotes[symbol];
+  const watchMeta = state.watchlist.find(w => w.symbol === symbol);
+  const name = pickDisplayName(symbol, q?.name, watchMeta?.name || symbol);
+  const exists = state.alerts.some(
+    a => a.active && a.symbol === symbol && a.condition === condition && Math.abs(Number(a.target) - numTarget) < 0.001
+  );
+  if (exists) {
+    showToast('警示已存在', `${name} ${fmtPrice(numTarget)} 已有相同監控條件`, 'info');
+    return;
+  }
+  state.alerts.unshift({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    symbol,
+    name,
+    condition,
+    target: +numTarget.toFixed(2),
+    note,
+    active: true,
+    createdAt: new Date().toISOString(),
+  });
+  store.saveAlerts(state.alerts);
+  updateAlertBadge();
+  if (alertsViewMounted) updateAlertsData();
+  const dirLabel = condition === 'below' ? '≤' : '≥';
+  showToast('🔔 已建立到價警示', `${name} ${dirLabel} ${fmtPrice(numTarget)}${note ? `（${note}）` : ''}`, 'info');
+}
+
+function computeActiveResonance() {
+  const sym = state.activeSymbol;
+  const qRaw = state.quotes[sym] || {};
+  const histW52Hi = state.history?.symbol === sym ? state.history.week52High : null;
+  const histW52Lo = state.history?.symbol === sym ? state.history.week52Low : null;
+  const q = {
+    ...qRaw,
+    week52High: qRaw.week52High ?? histW52Hi ?? null,
+    week52Low: qRaw.week52Low ?? histW52Lo ?? null,
+  };
+  const bars = state.history?.symbol === sym ? (state.history?.bars || []) : [];
+  return evaluateResonanceDecision({
+    symbol: sym,
+    quote: q,
+    bars,
+    indicators: state.history?.symbol === sym ? state.indicators : null,
+    signal: state.signal,
+    trendData: state.trendData?.symbol === sym ? state.trendData : null,
+    perfData: state.perfData?.symbol === sym ? state.perfData : null,
+    brokerData: state.brokerData?.symbol === sym ? state.brokerData : null,
+    financialsData: state.financialsData?.symbol === sym ? state.financialsData : null,
+    newsData: state.newsData?.symbol === sym ? state.newsData : null,
+    benchmarkQuote: getBenchmarkQuoteForSymbol(sym),
+    volumeReport: state.activeVolumeReport,
+  });
+}
+
 function renderDetailTabBadges() {
   const trBadge = document.getElementById('badge-trend');
   if (trBadge) {
@@ -3346,7 +3448,12 @@ function renderDetailTabBadges() {
   }
   const advBadge = document.getElementById('badge-advisor');
   if (advBadge) {
-    advBadge.textContent = state.signal?.ready ? state.signal.rating : '--';
+    if (state.signal?.ready) {
+      const res = computeActiveResonance();
+      advBadge.textContent = res.bullCount + res.bearCount > 0 ? `${res.bullCount}/5多` : state.signal.rating;
+    } else {
+      advBadge.textContent = '--';
+    }
   }
   const finBadge = document.getElementById('badge-financials');
   if (finBadge) {
@@ -3658,6 +3765,12 @@ function renderQuoteHero() {
   const d = q ? dirClass(q.change) : 'flat';
   const sessClass = q?.session === 'NIGHT' ? 'night' : (q?.session === 'REGULAR' ? 'live' : '');
 
+  const benchQ = getBenchmarkQuoteForSymbol(state.activeSymbol);
+  let rsPct = null;
+  if (q?.changePct != null && benchQ?.changePct != null && benchQ.symbol !== state.activeSymbol) {
+    rsPct = +(Number(q.changePct) - Number(benchQ.changePct)).toFixed(2);
+  }
+
   el.innerHTML = `
     <div class="quote-identity">
       <div class="quote-top-line">
@@ -3679,6 +3792,7 @@ function renderQuoteHero() {
         <span class="quote-change-pill mono ${d}">
           ${q ? `${fmtSigned(q.change)} (${fmtSigned(q.changePct, '%')})` : '--'}
         </span>
+        ${rsPct != null ? `<span class="rs-hero-pill mono ${dirClass(rsPct)}" title="相對於 ${escHtml(benchQ.symbol)} 強弱差">${rsPct >= 0 ? '強於大盤' : '弱於大盤'} ${fmtSigned(rsPct, '%')}</span>` : ''}
         <button type="button" class="btn-ghost mobile-stats-btn" id="btn-toggle-stats">
           ${state.statsExpanded ? '收合 ▴' : '明細 ▾'}
         </button>
@@ -3771,6 +3885,7 @@ function renderChartLegend(point) {
     ma5: lastInd(state.indicators?.ma5),
     ma20: lastInd(state.indicators?.ma20),
     ma60: lastInd(state.indicators?.ma60),
+    vwap: lastInd(state.indicators?.vwap),
   };
 
   el.innerHTML = `
@@ -3780,6 +3895,7 @@ function renderChartLegend(point) {
     <span>低 <b class="text-down">${fmtPrice(p.low)}</b></span>
     <span>收 <b>${fmtPrice(p.close)}</b></span>
     <span>量 <b>${fmtVol(p.volume)}</b></span>
+    ${p.vwap != null ? `<span style="color:#C084FC">VWAP ${fmtPrice(p.vwap)}</span>` : ''}
     ${p.ma5 != null ? `<span style="color:#F59E0B">MA5 ${fmtPrice(p.ma5)}</span>` : ''}
     ${p.ma20 != null ? `<span style="color:#38BDF8">月線(MA20) ${fmtPrice(p.ma20)}</span>` : ''}
     ${p.ma60 != null ? `<span style="color:#E2E8F0">季線(MA60) ${fmtPrice(p.ma60)}</span>` : ''}
@@ -3801,68 +3917,194 @@ function renderChartLegend(point) {
   }
 }
 
+const rrDraftBySymbol = {};
+
 function renderAdvisorPanel() {
   const el = document.getElementById('dtab-advisor');
   if (!el) return;
-  const sig = state.signal;
+  if (document.activeElement && document.activeElement.closest('#rr-calc-box')) return;
 
+  const sig = state.signal;
   if (!sig || !sig.ready) {
-    el.innerHTML = `<div class="empty-state">${escHtml(sig?.summary || '載入技術指標分析中...')}</div>`;
+    el.innerHTML = `<div class="empty-state">${escHtml(sig?.summary || '載入五維度決策與技術共振分析中...')}</div>`;
     return;
   }
 
-  const pct = Math.max(2, Math.min(98, ((sig.score + 100) / 200) * 100));
+  const sym = state.activeSymbol;
+  const res = computeActiveResonance();
+  const m = res.metrics || {};
+  const pct = Math.max(2, Math.min(98, ((res.compositeScore + 100) / 200) * 100));
+
+  const toneIcon = t => (t === 'bull' ? '🟢' : t === 'bear' ? '🔴' : '🟡');
+  const toneCls = t => (t === 'bull' ? 'up' : t === 'bear' ? 'down' : 'flat');
+
+  const isTw = isTwStockSymbol(sym);
+  const isFut = sym.includes(':');
+  const defaultBudget = isTw ? 10000 : isFut ? 20000 : 500;
+  const draft = rrDraftBySymbol[sym] || {
+    entry: m.price ?? sig.levels?.support ?? 100,
+    stop: sig.levels?.stopLoss ?? (m.price ? +(m.price * 0.96).toFixed(2) : 95),
+    target: sig.levels?.resistance ?? (m.price ? +(m.price * 1.06).toFixed(2) : 108),
+    riskBudget: defaultBudget,
+  };
 
   el.innerHTML = `
     <div class="advisor-wrap">
+      <!-- 1. 3-Second 5D Resonance Conclusion Card -->
       <div class="section-block cat-purple">
         <div class="section-block-head">
-          <span class="section-block-title">🎯 多空綜合評分與關鍵價位</span>
-          <span class="section-major-tag">週期 ${escHtml(state.interval)}</span>
+          <span class="section-block-title">🧭 五維度多空共振總評</span>
+          <span class="section-major-tag">${res.bullCount}/5 偏多 · ${res.bearCount}/5 偏空</span>
         </div>
         <div class="section-block-body">
           <div class="advisor-summary-box">
             <div class="rating-row">
-              <span class="rating-badge ${sig.tone}">${escHtml(sig.rating)}</span>
-              <span class="mono rating-score">${sig.score > 0 ? '+' : ''}${sig.score}</span>
+              <span class="rating-badge ${res.tone}">${escHtml(res.rating)}</span>
+              <span class="mono rating-score">${res.compositeScore > 0 ? '+' : ''}${res.compositeScore}</span>
             </div>
-            <div class="score-bar-track" title="多空力道分數 -100 ~ +100">
+            <div class="score-bar-track" title="五維度共振分數 -100 ~ +100">
               <div class="score-bar-thumb" style="left:${pct}%"></div>
             </div>
-            <p class="advisor-summary-text">${escHtml(sig.summary)}</p>
-            ${sig.levels ? `
-              <div class="levels-grid mono">
-                <div class="level-cell">
-                  <div class="level-label">參考支撐</div>
-                  <div class="level-val text-down">${fmtPrice(sig.levels.support)}</div>
+            <p class="advisor-summary-text">${escHtml(res.actionAdvice)}</p>
+
+            <div class="res-chips-grid">
+              ${res.dimensions.map(d => `
+                <div class="res-chip ${d.tone}">
+                  <div class="res-chip-top">
+                    <span>${d.icon} ${escHtml(d.name)}</span>
+                    <span>${toneIcon(d.tone)} ${escHtml(d.status)}</span>
+                  </div>
+                  <div class="res-chip-sub mono">${escHtml(d.headline)}</div>
                 </div>
-                <div class="level-cell">
-                  <div class="level-label">參考壓力</div>
-                  <div class="level-val text-up">${fmtPrice(sig.levels.resistance)}</div>
-                </div>
-                <div class="level-cell">
-                  <div class="level-label">ATR 停損</div>
-                  <div class="level-val" style="color:var(--amber)">${fmtPrice(sig.levels.stopLoss)}</div>
-                </div>
-              </div>
-            ` : ''}
+              `).join('')}
+            </div>
           </div>
         </div>
       </div>
 
+      <!-- 2. Positioning Metrics (VWAP + MA20 Bias + 52W Range + RS) -->
       <div class="section-block cat-blue">
         <div class="section-block-head">
-          <span class="section-block-title">🧩 各項技術指標明細</span>
-          <span class="section-major-tag">共 ${sig.factors.length} 項因子</span>
+          <span class="section-block-title">📐 均價・位階與強弱定位</span>
+          <span class="section-major-tag">週期 ${escHtml(state.interval)}</span>
         </div>
         <div class="section-block-body">
+          <div class="pos-metrics-grid mono">
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">盤中均價 (VWAP)</div>
+              <div class="ob-metric-val">${m.vwap != null ? fmtPrice(m.vwap) : '--'}</div>
+              <div class="ob-metric-sub ${m.vwapDiffPct != null ? `text-${dirClass(m.vwapDiffPct)}` : ''}">
+                ${m.vwapDiffPct != null ? `現價 ${fmtSigned(m.vwapDiffPct, '%')}（${m.vwapDiffPct >= 0 ? '站穩均價' : '低於均價'}）` : '等待盤中量價'}
+              </div>
+            </div>
+
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">月線 / 季線乖離率</div>
+              <div class="ob-metric-val ${m.ma20BiasPct != null ? `text-${dirClass(m.ma20BiasPct)}` : ''}">
+                ${m.ma20BiasPct != null ? fmtSigned(m.ma20BiasPct, '%') : '--'}
+              </div>
+              <div class="ob-metric-sub">
+                ${m.dailyMa20 ? `月線 ${fmtPrice(m.dailyMa20)}` : '--'}
+                ${m.ma60BiasPct != null ? ` · 季線 ${fmtSigned(m.ma60BiasPct, '%')}` : ''}
+              </div>
+            </div>
+
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">52 週價格位階</div>
+              <div class="ob-metric-val">${m.week52PosPct != null ? `${m.week52PosPct}%` : '--'}</div>
+              ${m.week52PosPct != null ? `
+                <div class="w52-track">
+                  <div class="w52-fill" style="width:${m.week52PosPct}%"></div>
+                  <div class="w52-dot" style="left:${m.week52PosPct}%"></div>
+                </div>
+                <div class="ob-metric-sub">${fmtPrice(m.week52Low)} ~ ${fmtPrice(m.week52High)}</div>
+              ` : `<div class="ob-metric-sub">期貨/指數無 52 週區間</div>`}
+            </div>
+
+            <div class="ob-metric-card">
+              <div class="ob-metric-label">相對大盤強弱 (RS)</div>
+              <div class="ob-metric-val ${m.rsPct != null ? `text-${dirClass(m.rsPct)}` : ''}">
+                ${m.rsPct != null ? fmtSigned(m.rsPct, '%') : '--'}
+              </div>
+              <div class="ob-metric-sub">
+                ${m.rsPct != null ? `對比 ${escHtml(m.benchmarkSymbol)}（${m.rsPct >= 0 ? '領先抗跌' : '弱於大盤'}）` : '大盤基準標的本身'}
+              </div>
+            </div>
+          </div>
+
+          ${sig.levels ? `
+            <div class="levels-grid mono">
+              <div class="level-cell">
+                <div class="level-label">參考支撐</div>
+                <div class="level-val text-down">${fmtPrice(sig.levels.support)}</div>
+                <button type="button" class="level-alert-btn" data-qalert="${sig.levels.support}" data-qcond="below" data-qnote="觸及支撐">🔔 設警示</button>
+              </div>
+              <div class="level-cell">
+                <div class="level-label">參考壓力</div>
+                <div class="level-val text-up">${fmtPrice(sig.levels.resistance)}</div>
+                <button type="button" class="level-alert-btn" data-qalert="${sig.levels.resistance}" data-qcond="above" data-qnote="突破壓力">🔔 設警示</button>
+              </div>
+              <div class="level-cell">
+                <div class="level-label">ATR 停損</div>
+                <div class="level-val" style="color:var(--amber)">${fmtPrice(sig.levels.stopLoss)}</div>
+                <button type="button" class="level-alert-btn" data-qalert="${sig.levels.stopLoss}" data-qcond="${sig.score >= 0 ? 'below' : 'above'}" data-qnote="ATR停損">🔔 設停損</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <!-- 3. Risk/Reward & Position Size Calculator -->
+      <div class="section-block cat-amber" id="rr-calc-box">
+        <div class="section-block-head">
+          <span class="section-block-title">⚖️ 風報比 & 單筆停損試算</span>
+          <span class="section-major-tag">${isTw ? '台股張數' : isFut ? '期貨口數' : '美股股數'}</span>
+        </div>
+        <div class="section-block-body">
+          <div class="rr-calc-card mono">
+            <div class="rr-inputs-grid">
+              <label class="rr-field">
+                <span>預計進場價</span>
+                <input type="number" step="any" inputmode="decimal" class="form-input" id="rr-entry" value="${escHtml(draft.entry)}" />
+              </label>
+              <label class="rr-field">
+                <span>防守停損價</span>
+                <input type="number" step="any" inputmode="decimal" class="form-input" id="rr-stop" value="${escHtml(draft.stop)}" />
+              </label>
+              <label class="rr-field">
+                <span>目標獲利價</span>
+                <input type="number" step="any" inputmode="decimal" class="form-input" id="rr-target" value="${escHtml(draft.target)}" />
+              </label>
+              <label class="rr-field">
+                <span>願意承擔最大虧損 (${isTw || isFut ? 'TWD' : 'USD'})</span>
+                <input type="number" step="any" inputmode="decimal" class="form-input" id="rr-budget" value="${escHtml(draft.riskBudget)}" />
+              </label>
+            </div>
+            <div class="rr-results-bar" id="rr-results-bar"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. Collapsible Deep Details -->
+      <details class="advisor-details">
+        <summary class="advisor-details-summary">📋 展開五維度詳細推論與 K 線技術因子（${res.dimensions.length + sig.factors.length} 項）</summary>
+        <div class="advisor-details-body">
           <div class="factors-list">
+            ${res.dimensions.map(d => `
+              <div class="factor-card">
+                <div class="factor-top">
+                  <span>${d.icon} ${escHtml(d.name)}</span>
+                  <span class="factor-tag ${d.tone}">${escHtml(d.status)} (${d.score > 0 ? '+' : ''}${d.score})</span>
+                </div>
+                <div class="factor-detail">${escHtml(d.detail)}</div>
+              </div>
+            `).join('')}
             ${sig.factors.map(f => {
               const tagCls = f.status === '偏多' ? 'bull' : (f.status === '偏空' ? 'bear' : 'neutral');
               return `
                 <div class="factor-card">
                   <div class="factor-top">
-                    <span>${escHtml(f.name)}</span>
+                    <span>🧩 ${escHtml(f.name)}</span>
                     <span class="factor-tag ${tagCls}">${escHtml(f.status)} (${f.score > 0 ? '+' : ''}${f.score})</span>
                   </div>
                   <div class="factor-detail">${escHtml(f.detail)}</div>
@@ -3871,11 +4113,76 @@ function renderAdvisorPanel() {
             }).join('')}
           </div>
         </div>
-      </div>
+      </details>
 
-      <div class="disclaimer">免責聲明：本建議由 MA、RSI、MACD、布林通道與量能公式即時運算（目前週期：${escHtml(state.interval)}），僅供技術分析參考，不構成任何投資買賣建議。</div>
+      <div class="disclaimer">免責聲明：五維度多空共振由多週期趨勢、VWAP 均價、法人籌碼、52 週位階及公開新聞即時運算（K線週期：${escHtml(state.interval)}），僅供分析輔助參考，不構成任何投資買賣建議。</div>
     </div>
   `;
+
+  el.querySelectorAll('[data-qalert]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      createQuickPriceAlert(sym, btn.dataset.qalert, btn.dataset.qcond, btn.dataset.qnote);
+    });
+  });
+
+  const updateRrCalc = () => {
+    const entry = Number(document.getElementById('rr-entry')?.value);
+    const stop = Number(document.getElementById('rr-stop')?.value);
+    const target = Number(document.getElementById('rr-target')?.value);
+    const budget = Number(document.getElementById('rr-budget')?.value);
+    rrDraftBySymbol[sym] = { entry, stop, target, riskBudget: budget };
+
+    const outEl = document.getElementById('rr-results-bar');
+    if (!outEl) return;
+
+    const riskPerUnit = Math.abs(entry - stop);
+    const rewardPerUnit = Math.abs(target - entry);
+    if (!Number.isFinite(entry) || entry <= 0 || riskPerUnit <= 0 || rewardPerUnit <= 0) {
+      outEl.innerHTML = `<span class="text-muted">請輸入有效的進場、停損與目標價位</span>`;
+      return;
+    }
+
+    const rrRatio = +(rewardPerUnit / riskPerUnit).toFixed(2);
+    const riskPct = +((riskPerUnit / entry) * 100).toFixed(2);
+    const rewardPct = +((rewardPerUnit / entry) * 100).toFixed(2);
+    const rrTone = rrRatio >= 2 ? 'up' : rrRatio >= 1.2 ? 'flat' : 'down';
+
+    let sizeTxt = '--';
+    if (Number.isFinite(budget) && budget > 0) {
+      if (isTw) {
+        const lots = Math.floor(budget / (riskPerUnit * 1000));
+        const oddShares = Math.floor(budget / riskPerUnit);
+        sizeTxt = lots >= 1 ? `${lots} 張 (${(lots * 1000).toLocaleString()} 股)` : `${oddShares} 股 (零股)`;
+      } else if (isFut) {
+        const mult = FUTURES_MULTIPLIER[sym] || 200;
+        const contracts = Math.floor(budget / (riskPerUnit * mult));
+        sizeTxt = `${contracts} 口 (${(riskPerUnit * mult).toLocaleString()} 元/口)`;
+      } else {
+        const shares = Math.floor(budget / riskPerUnit);
+        sizeTxt = `${shares.toLocaleString()} 股`;
+      }
+    }
+
+    outEl.innerHTML = `
+      <div class="rr-stat">
+        <span class="rr-stat-lbl">風報比 (R:R)</span>
+        <b class="rr-stat-val text-${rrTone}">1 : ${rrRatio}</b>
+      </div>
+      <div class="rr-stat">
+        <span class="rr-stat-lbl">停損距離 / 潛在空間</span>
+        <b>-${riskPct}% / <span class="text-up">+${rewardPct}%</span></b>
+      </div>
+      <div class="rr-stat">
+        <span class="rr-stat-lbl">風險控管上限試算</span>
+        <b style="color:var(--accent)">${escHtml(sizeTxt)}</b>
+      </div>
+    `;
+  };
+
+  ['rr-entry', 'rr-stop', 'rr-target', 'rr-budget'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', updateRrCalc);
+  });
+  updateRrCalc();
 }
 
 // Sub-Tab 3: Earnings Call / Investor Conference Summary (法說會重點整理)

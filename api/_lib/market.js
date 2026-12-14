@@ -802,6 +802,9 @@ async function fetchSingleYahooQuote(symbol, sharedBatchNqPromise = null) {
       const rawVol = parseNum(meta.regularMarketVolume) ?? 0;
       const normalizedVol = isTw ? Math.round(rawVol / 1000) : rawVol;
 
+      const week52High = parseNum(meta.fiftyTwoWeekHigh);
+      const week52Low = parseNum(meta.fiftyTwoWeekLow);
+
       const baseQuoteObj = {
         symbol,
         name: NAME_MAP.get(upper) || twseNameCache.get(upper) || twDirCache.bySymbol.get(upper) || meta.shortName || meta.longName || symbol,
@@ -816,6 +819,8 @@ async function fetchSingleYahooQuote(symbol, sharedBatchNqPromise = null) {
         open: +Number(sessionOpen).toFixed(2),
         high: +Number(dayHigh).toFixed(2),
         low: +Number(dayLow).toFixed(2),
+        week52High: week52High !== null ? +Number(week52High).toFixed(2) : null,
+        week52Low: week52Low !== null ? +Number(week52Low).toFixed(2) : null,
         volume: normalizedVol,
         bid,
         ask,
@@ -1105,12 +1110,17 @@ async function fetchYahooHistory(symbol, interval = '15m', range) {
 
       bars.sort((a, b) => a.time - b.time);
 
+      const w52High = parseNum(result.meta?.fiftyTwoWeekHigh);
+      const w52Low = parseNum(result.meta?.fiftyTwoWeekLow);
+
       return {
         symbol,
         name: NAME_MAP.get(symbol.toUpperCase()) || result.meta?.shortName || symbol,
         source: 'YAHOO',
         interval,
         range: effectiveRange,
+        week52High: w52High !== null ? +Number(w52High).toFixed(2) : null,
+        week52Low: w52Low !== null ? +Number(w52Low).toFixed(2) : null,
         bars,
       };
     } catch (err) {

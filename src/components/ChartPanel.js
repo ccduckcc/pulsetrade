@@ -30,9 +30,11 @@ export class ChartPanel {
     this.onCrosshair = onCrosshair;
 
     this.colorMode = 'tw';
-    this.overlays = { ma: true, bb: true, volume: true, rsi: true, macd: true };
+    this.overlays = { ma: true, bb: true, volume: true, rsi: true, macd: true, vwap: true, levels: true };
     this.bars = [];
     this.indicators = null;
+    this.levels = null;
+    this._levelLines = [];
     this.isDaily = false;
     this._syncing = false;
 
@@ -125,6 +127,13 @@ export class ChartPanel {
     this.ma60Series = this.mainChart.addSeries(LineSeries, {
       color: '#E2E8F0',
       lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    this.vwapSeries = this.mainChart.addSeries(LineSeries, {
+      color: '#C084FC',
+      lineWidth: 1.75,
+      lineStyle: LineStyle.Dotted,
       priceLineVisible: false,
       lastValueVisible: false,
     });
@@ -233,6 +242,7 @@ export class ChartPanel {
       const ma5 = param.seriesData.get(this.ma5Series);
       const ma20 = param.seriesData.get(this.ma20Series);
       const ma60 = param.seriesData.get(this.ma60Series);
+      const vwap = param.seriesData.get(this.vwapSeries);
       const vol = param.seriesData.get(this.volumeSeries);
       if (candle) {
         this.onCrosshair({
@@ -245,6 +255,7 @@ export class ChartPanel {
           ma5: ma5?.value ?? null,
           ma20: ma20?.value ?? null,
           ma60: ma60?.value ?? null,
+          vwap: vwap?.value ?? null,
         });
       }
     });
@@ -289,6 +300,8 @@ export class ChartPanel {
     });
     if (this.bars.length && this.indicators) {
       this._renderSeriesData();
+    } else {
+      this._renderLevelLines();
     }
   }
 
@@ -304,18 +317,64 @@ export class ChartPanel {
     this._applyOverlayVisibility();
   }
 
+  setLevels(levels) {
+    this.levels = levels || null;
+    this._renderLevelLines();
+  }
+
+  _clearLevelLines() {
+    for (const line of this._levelLines) {
+      try {
+        this.candleSeries.removePriceLine(line);
+      } catch {
+        // ignore if already removed
+      }
+    }
+    this._levelLines = [];
+  }
+
+  _renderLevelLines() {
+    this._clearLevelLines();
+    if (!this.overlays.levels || !this.levels) return;
+    const pal = this._palette();
+    const specs = [
+      { price: this.levels.resistance, color: pal.up, title: '壓力' },
+      { price: this.levels.support, color: pal.down, title: '支撐' },
+      { price: this.levels.stopLoss, color: '#F59E0B', title: '停損' },
+    ];
+    for (const s of specs) {
+      if (s.price == null || !Number.isFinite(Number(s.price))) continue;
+      try {
+        const ln = this.candleSeries.createPriceLine({
+          price: Number(s.price),
+          color: s.color,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: s.title,
+        });
+        this._levelLines.push(ln);
+      } catch {
+        // ignore invalid price line
+      }
+    }
+  }
+
   _applyOverlayVisibility() {
     const showMa = !!this.overlays.ma;
     const showBb = !!this.overlays.bb;
     const showVol = !!this.overlays.volume;
+    const showVwap = this.overlays.vwap !== false;
 
     this.ma5Series.applyOptions({ visible: showMa });
     this.ma20Series.applyOptions({ visible: showMa });
     this.ma60Series.applyOptions({ visible: showMa });
+    this.vwapSeries.applyOptions({ visible: showVwap });
     this.bbUpperSeries.applyOptions({ visible: showBb });
     this.bbMidSeries.applyOptions({ visible: showBb });
     this.bbLowerSeries.applyOptions({ visible: showBb });
     this.volumeSeries.applyOptions({ visible: showVol });
+    this._renderLevelLines();
   }
 
   setData(bars, indicators, interval) {
@@ -353,6 +412,7 @@ export class ChartPanel {
     this.ma5Series.setData(ind?.ma5 || []);
     this.ma20Series.setData(ind?.ma20 || []);
     this.ma60Series.setData(ind?.ma60 || []);
+    this.vwapSeries.setData(ind?.vwap || []);
 
     this.bbUpperSeries.setData(ind?.bollinger?.upper || []);
     this.bbMidSeries.setData(ind?.bollinger?.middle || []);
@@ -369,5 +429,6 @@ export class ChartPanel {
         color: p.value >= 0 ? pal.up : pal.down,
       }))
     );
+    this._renderLevelLines();
   }
 }
