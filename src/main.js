@@ -67,12 +67,29 @@ const BROKER_PERIODS = [
   { id: '4', label: '近 20 日' },
 ];
 
+const DETAIL_TAB_TO_CAT = {
+  chart: 'market',
+  perf: 'market',
+  trend: 'market',
+  orderbook: 'market',
+  brokers: 'chips',
+  advisor: 'chips',
+  financials: 'intel',
+  earnings: 'intel',
+  news: 'intel',
+};
+
 // Restore saved workspace & settings across reloads / app updates
 const savedWorkspace = store.getWorkspace();
 
 const state = {
   view: savedWorkspace.view || 'terminal',
   detailTab: savedWorkspace.detailTab || 'chart', // 'chart' | 'perf' | 'trend' | 'orderbook' | 'brokers' | 'advisor' | 'financials' | 'earnings' | 'news'
+  lastTabByCat: {
+    market: DETAIL_TAB_TO_CAT[savedWorkspace.detailTab] === 'market' ? savedWorkspace.detailTab : 'chart',
+    chips: DETAIL_TAB_TO_CAT[savedWorkspace.detailTab] === 'chips' ? savedWorkspace.detailTab : 'brokers',
+    intel: DETAIL_TAB_TO_CAT[savedWorkspace.detailTab] === 'intel' ? savedWorkspace.detailTab : 'financials',
+  },
   mobileTab: savedWorkspace.mobileTab || 'chart',
   activeSymbol: savedWorkspace.activeSymbol || 'TXF:NIGHT',
   interval: savedWorkspace.interval || '1m',
@@ -130,6 +147,15 @@ let alertsViewMounted = false;
 let portfolioViewMounted = false;
 let quotesInFlight = false;
 let pollTickCount = 0;
+let isUserTouching = false;
+let lastTouchEndAt = 0;
+let deferredPollFlushTimer = null;
+let pendingPollRender = false;
+let lastHeroSwipeAt = 0;
+
+function isTouchScrollBusy() {
+  return window.innerWidth <= 960 && (isUserTouching || Date.now() - lastTouchEndAt < 420);
+}
 
 // In-memory per-symbol tab cache so switching tabs or returning to a stock renders in 0ms
 const tabCache = new Map();
@@ -725,19 +751,25 @@ async function fetchQuotes(force = false) {
     state.loadingQuotes = false;
     updateLiveIndicator();
     renderTickerStrip();
-    renderWatchlist();
-    renderQuoteHero();
-    renderVolumeAlertBanner();
-    renderEventBanner();
-    renderInlineOrderBook();
     renderDetailTabBadges();
-    // Non-destructive updates: NEVER re-create form inputs while user is typing!
+    // Non-destructive updates: NEVER re-create form inputs or jump scroll while user is touching/typing!
     syncLiveQuoteIntoPerf();
-    if (state.view === 'terminal' && state.detailTab === 'orderbook') renderOrderBookPanel();
-    if (state.view === 'terminal' && state.detailTab === 'brokers') renderBrokersPanel();
-    if (state.view === 'alerts' && alertsViewMounted) updateAlertsData();
-    if (state.view === 'portfolio' && portfolioViewMounted) updatePortfolioData();
-    if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel();
+    if (state.view === 'terminal' && state.detailTab === 'brokers') patchBrokersLiveMetrics();
+
+    if (isTouchScrollBusy()) {
+      pendingPollRender = true;
+    } else {
+      pendingPollRender = false;
+      renderWatchlist();
+      renderQuoteHero();
+      renderVolumeAlertBanner();
+      renderEventBanner();
+      renderInlineOrderBook();
+      if (state.view === 'terminal' && state.detailTab === 'orderbook') renderOrderBookPanel(false);
+      if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel(false);
+      if (state.view === 'alerts' && alertsViewMounted) updateAlertsData();
+      if (state.view === 'portfolio' && portfolioViewMounted) updatePortfolioData();
+    }
   }
 }
 
@@ -1397,14 +1429,23 @@ function mountShell() {
               <input type="text" class="search-input" id="symbol-search" placeholder="中文股名 / 代號搜尋（如 國巨、大立光、2330、NVDA）" autocomplete="off" />
               <div class="search-dropdown" id="search-dropdown" style="display:none"></div>
             </div>
-            <div class="filter-pills" id="market-filters">
-              ${MARKET_CATEGORIES.map(c => `<button class="filter-pill ${c.id === state.marketFilter ? 'active' : ''}" data-filter="${c.id}">${c.label}</button>`).join('')}
+            <div class="watch-ctrl-row">
+              <span class="watch-ctrl-lbl">市場</span>
+              <div class="filter-pills" id="market-filters">
+                ${MARKET_CATEGORIES.map(c => {
+                  const mCls = { ALL: 'cat-all', FUTURES: 'cat-amber', TW: 'cat-blue', ETF: 'cat-green', US: 'cat-purple' }[c.id] || 'cat-all';
+                  return `<button class="filter-pill ${mCls} ${c.id === state.marketFilter ? 'active' : ''}" data-filter="${c.id}">${c.label}</button>`;
+                }).join('')}
+              </div>
             </div>
-            <div class="watch-sort-bar" id="watch-sort-bar">
-              <button type="button" class="watch-sort-btn ${state.watchSort === 'default' ? 'active' : ''}" data-wsort="default">預設</button>
-              <button type="button" class="watch-sort-btn ${state.watchSort === 'chg_desc' ? 'active' : ''}" data-wsort="chg_desc">漲幅▼</button>
-              <button type="button" class="watch-sort-btn ${state.watchSort === 'chg_asc' ? 'active' : ''}" data-wsort="chg_asc">跌幅▼</button>
-              <button type="button" class="watch-sort-btn ${state.watchSort === 'hot' ? 'active' : ''}" data-wsort="hot">爆量🔥</button>
+            <div class="watch-ctrl-row sort-row">
+              <span class="watch-ctrl-lbl">排序</span>
+              <div class="watch-sort-bar" id="watch-sort-bar">
+                <button type="button" class="watch-sort-btn ${state.watchSort === 'default' ? 'active' : ''}" data-wsort="default">分組</button>
+                <button type="button" class="watch-sort-btn ${state.watchSort === 'chg_desc' ? 'active' : ''}" data-wsort="chg_desc">漲幅▼</button>
+                <button type="button" class="watch-sort-btn ${state.watchSort === 'chg_asc' ? 'active' : ''}" data-wsort="chg_asc">跌幅▼</button>
+                <button type="button" class="watch-sort-btn ${state.watchSort === 'hot' ? 'active' : ''}" data-wsort="hot">爆量🔥</button>
+              </div>
             </div>
             <div class="watchlist-items" id="watchlist-items"></div>
           </aside>
@@ -1416,11 +1457,17 @@ function mountShell() {
               <div id="unified-notice-slot"></div>
               <div class="sticky-mini-bar" id="sticky-mini-bar"></div>
 
-              <!-- 3 Color-Coded Major Category Navigation Blocks (大項色塊 + 小項功能鈕) -->
-              <div class="detail-nav-groups" id="detail-tabs">
-                <div class="detail-nav-group cat-blue">
+              <!-- 3 Color-Coded Major Category Navigation Blocks (大項分類 + 小項功能鈕) -->
+              <div class="detail-nav-groups" id="detail-tabs" data-active-cat="${DETAIL_TAB_TO_CAT[state.detailTab] || 'market'}">
+                <div class="mobile-cat-bar" id="mobile-cat-bar" role="tablist" aria-label="功能大類">
+                  <button type="button" class="mobile-cat-btn cat-blue ${(DETAIL_TAB_TO_CAT[state.detailTab] || 'market') === 'market' ? 'active' : ''}" data-dcat="market">📊 盤面技術</button>
+                  <button type="button" class="mobile-cat-btn cat-purple ${DETAIL_TAB_TO_CAT[state.detailTab] === 'chips' ? 'active' : ''}" data-dcat="chips">🏛️ 籌碼決策</button>
+                  <button type="button" class="mobile-cat-btn cat-green ${DETAIL_TAB_TO_CAT[state.detailTab] === 'intel' ? 'active' : ''}" data-dcat="intel">📑 財報情報</button>
+                </div>
+
+                <div class="detail-nav-group cat-blue ${(DETAIL_TAB_TO_CAT[state.detailTab] || 'market') === 'market' ? 'cat-active' : ''}" data-dgroup="market">
                   <div class="detail-group-head">
-                    <span class="detail-group-label">📊 即時看盤</span>
+                    <span class="detail-group-label">📊 盤面技術</span>
                     <span class="detail-group-hint">K線・漲幅・趨勢・五檔</span>
                   </div>
                   <div class="detail-group-pills cols-4">
@@ -1431,20 +1478,20 @@ function mountShell() {
                   </div>
                 </div>
 
-                <div class="detail-nav-group cat-purple">
+                <div class="detail-nav-group cat-purple ${DETAIL_TAB_TO_CAT[state.detailTab] === 'chips' ? 'cat-active' : ''}" data-dgroup="chips">
                   <div class="detail-group-head">
-                    <span class="detail-group-label">🏛️ 籌碼與策略</span>
-                    <span class="detail-group-hint">三大法人・分點・評分</span>
+                    <span class="detail-group-label">🏛️ 籌碼決策</span>
+                    <span class="detail-group-hint">法人籌碼・五維決策</span>
                   </div>
                   <div class="detail-group-pills cols-2">
                     <button class="detail-tab ${state.detailTab === 'brokers' ? 'active' : ''}" data-dtab="brokers">🏛️ 法人 <span class="badge-count" id="badge-brokers">--</span></button>
-                    <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 建議 <span class="badge-count" id="badge-advisor">--</span></button>
+                    <button class="detail-tab ${state.detailTab === 'advisor' ? 'active' : ''}" data-dtab="advisor">🎯 決策 <span class="badge-count" id="badge-advisor">--</span></button>
                   </div>
                 </div>
 
-                <div class="detail-nav-group cat-green">
+                <div class="detail-nav-group cat-green ${DETAIL_TAB_TO_CAT[state.detailTab] === 'intel' ? 'cat-active' : ''}" data-dgroup="intel">
                   <div class="detail-group-head">
-                    <span class="detail-group-label">📑 財報與情報</span>
+                    <span class="detail-group-label">📑 財報情報</span>
                     <span class="detail-group-hint">財報・法說・新聞</span>
                   </div>
                   <div class="detail-group-pills cols-3">
@@ -1601,6 +1648,7 @@ function mountShell() {
             <button class="btn-ghost" id="btn-close-api" type="button">關閉</button>
           </div>
           <form class="form-body" id="api-base-form">
+            <div class="settings-section-title">🎨 畫面與配色</div>
             <div class="form-row">
               <label class="form-label" for="set-font-scale">字體大小模式</label>
               <select class="form-select" id="set-font-scale">
@@ -1628,6 +1676,7 @@ function mountShell() {
                 </select>
               </div>
             </div>
+            <div class="settings-section-title">⏱️ 更新頻率與提醒</div>
             <div class="form-row">
               <label class="form-label" for="set-vol-alert">成交量異常即時推播</label>
               <select class="form-select" id="set-vol-alert">
@@ -1643,8 +1692,9 @@ function mountShell() {
             ` : ''}
             <button type="submit" class="btn-primary">儲存設定</button>
             <div class="sync-box">
+              <div class="settings-section-title" style="margin-top:0">📱↔💻 跨裝置免帳號同步</div>
               <div class="sync-box-head">
-                <span>📱↔💻 跨裝置免帳號同步</span>
+                <span class="text-secondary fs-xs">自選、持股與警示一鍵帶著走</span>
                 <button type="button" class="btn-ghost" id="btn-copy-sync-set">📋 複製同步連結</button>
               </div>
               <div class="sync-row">
@@ -1734,8 +1784,16 @@ function bindGlobalEvents() {
     showToast('已切換字體大小', `目前模式：${label}`, 'info');
   });
 
-  // Detail sub-tabs
+  // Detail sub-tabs & 3-category pills
   document.getElementById('detail-tabs').addEventListener('click', e => {
+    const catBtn = e.target.closest('[data-dcat]');
+    if (catBtn) {
+      const cat = catBtn.dataset.dcat;
+      const fallbackByCat = { market: 'chart', chips: 'brokers', intel: 'financials' };
+      const targetTab = state.lastTabByCat?.[cat] || fallbackByCat[cat] || 'chart';
+      switchDetailTab(targetTab);
+      return;
+    }
     const btn = e.target.closest('[data-dtab]');
     if (!btn) return;
     switchDetailTab(btn.dataset.dtab);
@@ -1821,7 +1879,7 @@ function bindGlobalEvents() {
     const obs = new IntersectionObserver(
       entries => {
         const entry = entries[0];
-        const showMini = window.innerWidth <= 960 && !entry.isIntersecting && entry.boundingClientRect.top < 80;
+        const showMini = window.innerWidth <= 960 && !entry.isIntersecting && entry.boundingClientRect.bottom <= 0;
         miniBarEl.classList.toggle('visible', showMini);
         termPanelEl?.classList.toggle('has-sticky-mini', showMini);
       },
@@ -1861,6 +1919,7 @@ function bindGlobalEvents() {
         const dy = t.clientY - startY;
         const dt = Date.now() - startT;
         if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.5 && dt < 650) {
+          lastHeroSwipeAt = Date.now();
           const flashCls = dx < 0 ? 'swipe-flash-left' : 'swipe-flash-right';
           heroEl?.classList.remove('swipe-flash-left', 'swipe-flash-right');
           heroEl?.classList.add(flashCls);
@@ -1873,6 +1932,33 @@ function bindGlobalEvents() {
   };
   attachHorizontalSwipe(heroEl);
   attachHorizontalSwipe(miniBarEl);
+
+  // Pause heavy DOM re-renders while user is actively scrolling/touching on mobile
+  const flushPendingPoll = () => {
+    clearTimeout(deferredPollFlushTimer);
+    deferredPollFlushTimer = setTimeout(() => {
+      if (!pendingPollRender || isTouchScrollBusy()) return;
+      pendingPollRender = false;
+      renderWatchlist();
+      renderQuoteHero();
+      if (state.view === 'terminal' && state.detailTab === 'orderbook') renderOrderBookPanel(false);
+      if (state.view === 'terminal' && state.detailTab === 'news') renderNewsPanel(false);
+    }, 430);
+  };
+  window.addEventListener('touchstart', () => {
+    isUserTouching = true;
+    clearTimeout(deferredPollFlushTimer);
+  }, { passive: true });
+  window.addEventListener('touchend', () => {
+    isUserTouching = false;
+    lastTouchEndAt = Date.now();
+    if (pendingPollRender) flushPendingPoll();
+  }, { passive: true });
+  window.addEventListener('touchcancel', () => {
+    isUserTouching = false;
+    lastTouchEndAt = Date.now();
+    if (pendingPollRender) flushPendingPoll();
+  }, { passive: true });
 
   // Timeframe buttons (remembered per symbol AND globally!)
   document.getElementById('tf-group').addEventListener('click', e => {
@@ -2042,16 +2128,24 @@ function bindGlobalEvents() {
 
 function switchDetailTab(tab, save = true) {
   state.detailTab = tab;
+  const activeCat = DETAIL_TAB_TO_CAT[tab] || 'market';
+  state.lastTabByCat[activeCat] = tab;
   if (save) persistWorkspace();
-  let activeBtn = null;
-  document.querySelectorAll('#detail-tabs .detail-tab').forEach(b => {
-    const isActive = b.dataset.dtab === tab;
-    b.classList.toggle('active', isActive);
-    if (isActive) activeBtn = b;
-  });
-  if (activeBtn && save) {
-    activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+
+  const detailTabsEl = document.getElementById('detail-tabs');
+  if (detailTabsEl) {
+    detailTabsEl.dataset.activeCat = activeCat;
+    detailTabsEl.querySelectorAll('[data-dcat]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.dcat === activeCat);
+    });
+    detailTabsEl.querySelectorAll('[data-dgroup]').forEach(grp => {
+      grp.classList.toggle('cat-active', grp.dataset.dgroup === activeCat);
+    });
+    detailTabsEl.querySelectorAll('.detail-tab').forEach(b => {
+      b.classList.toggle('active', b.dataset.dtab === tab);
+    });
   }
+
   document.getElementById('dtab-chart').style.display = tab === 'chart' ? '' : 'none';
   document.getElementById('dtab-trend').style.display = tab === 'trend' ? '' : 'none';
   document.getElementById('dtab-orderbook').style.display = tab === 'orderbook' ? '' : 'none';
@@ -2068,7 +2162,7 @@ function switchDetailTab(tab, save = true) {
   } else if (tab === 'trend') {
     renderTrendPanel();
   } else if (tab === 'orderbook') {
-    renderOrderBookPanel();
+    renderOrderBookPanel(true);
   } else if (tab === 'brokers') {
     renderBrokersPanel();
   } else if (tab === 'perf') {
@@ -2081,7 +2175,7 @@ function switchDetailTab(tab, save = true) {
   } else if (tab === 'earnings') {
     renderEarningsPanel();
   } else if (tab === 'news') {
-    renderNewsPanel();
+    renderNewsPanel(true);
   }
 
   if (save) {
@@ -2477,6 +2571,22 @@ function renderFinancialsPanel() {
   document.getElementById('btn-reload-fin')?.addEventListener('click', () => fetchFinancials(state.activeSymbol, true));
 }
 
+function patchBrokersLiveMetrics() {
+  const el = document.getElementById('dtab-brokers');
+  if (!el) return;
+  const q = state.quotes[state.activeSymbol];
+  const data = state.brokerData;
+  if (!data || data.symbol !== state.activeSymbol) return;
+  if (data.marketType === 'US' && data.usInsights?.analyst?.targetMean > 0 && q?.price > 0) {
+    const sub = document.getElementById('us-upside-sub');
+    if (sub) {
+      const upsidePct = +(((data.usInsights.analyst.targetMean - q.price) / q.price) * 100).toFixed(1);
+      sub.className = `ob-metric-sub text-${dirClass(upsidePct)}`;
+      sub.textContent = `潛在空間 ${fmtSigned(upsidePct, '%')}`;
+    }
+  }
+}
+
 function renderBrokersPanel() {
   const el = document.getElementById('dtab-brokers');
   if (!el) return;
@@ -2528,7 +2638,7 @@ function renderBrokersPanel() {
                 <div class="ob-metric-card">
                   <div class="ob-metric-label">華爾街目標均價</div>
                   <div class="ob-metric-val">${a.targetMean != null ? `$${fmtPrice(a.targetMean)}` : '--'}</div>
-                  <div class="ob-metric-sub ${upsidePct != null ? `text-${dirClass(upsidePct)}` : ''}">
+                  <div id="us-upside-sub" class="ob-metric-sub ${upsidePct != null ? `text-${dirClass(upsidePct)}` : ''}">
                     ${upsidePct != null ? `潛在空間 ${fmtSigned(upsidePct, '%')}` : '目標價參考'}
                   </div>
                 </div>
@@ -3204,7 +3314,8 @@ function renderVolumeAlertBanner() {
   renderUnifiedNoticeStrip();
 }
 
-function renderOrderBookPanel() {
+let lastOrderBookRenderFp = '';
+function renderOrderBookPanel(force = false) {
   const el = document.getElementById('dtab-orderbook');
   if (!el) return;
 
@@ -3216,6 +3327,27 @@ function renderOrderBookPanel() {
     deltaVol: state.lastVolDelta[state.activeSymbol] || 0,
   });
   const book = rep.book;
+  const fp = JSON.stringify([
+    state.activeSymbol,
+    q?.price ?? null,
+    q?.volume ?? null,
+    q?.singleVol ?? null,
+    book?.totalBid ?? null,
+    book?.totalAsk ?? null,
+    rep.volRatio ?? null,
+    rep.level ?? '',
+    rep.anomalies?.length || 0,
+    state.volumeLogs[0]?.id || '',
+    state.volumeLogs.length,
+    !!state.settings.volumeAlertEnabled,
+    state.settings.volumeAlertRatio || 2,
+  ]);
+  if (!force && fp === lastOrderBookRenderFp && el.childElementCount > 0) {
+    return;
+  }
+  const prevTblLeft = el.querySelector('.table-wrap')?.scrollLeft || 0;
+  lastOrderBookRenderFp = fp;
+
   const unit = book?.unit || (q?.market === 'FUTURES' ? '口' : (q?.market === 'US' ? '股' : '張'));
   const ratioCls = rep.volRatio != null && rep.volRatio >= (state.settings.volumeAlertRatio || 2)
     ? 'text-up'
@@ -3366,6 +3498,9 @@ function renderOrderBookPanel() {
     </div>
   `;
 
+  const newTblWrap = el.querySelector('.table-wrap');
+  if (newTblWrap && prevTblLeft) newTblWrap.scrollLeft = prevTblLeft;
+
   document.getElementById('btn-vol-alert-toggle')?.addEventListener('click', () => {
     state.settings.volumeAlertEnabled = !state.settings.volumeAlertEnabled;
     store.saveSettings(state.settings);
@@ -3374,7 +3509,7 @@ function renderOrderBookPanel() {
       state.settings.volumeAlertEnabled ? '偵測到異常爆量時將跳出即時通知與提示音' : '仍會在面板顯示量能分析，但不再彈窗通知',
       'info'
     );
-    renderOrderBookPanel();
+    renderOrderBookPanel(true);
   });
 
   document.getElementById('select-vol-ratio')?.addEventListener('change', e => {
@@ -3383,13 +3518,13 @@ function renderOrderBookPanel() {
     evaluateVolumeAnomalies(false);
     renderVolumeAlertBanner();
     renderDetailTabBadges();
-    renderOrderBookPanel();
+    renderOrderBookPanel(true);
   });
 
   document.getElementById('btn-clear-vol-logs')?.addEventListener('click', () => {
     state.volumeLogs = [];
     store.saveVolumeLogs([]);
-    renderOrderBookPanel();
+    renderOrderBookPanel(true);
   });
 
   el.querySelectorAll('[data-vol-jump]').forEach(tr => {
@@ -3907,6 +4042,8 @@ function getHoldingSummaryForSymbol(symbol) {
 function renderTickerStrip() {
   const el = document.getElementById('ticker-strip');
   if (!el) return;
+  const stripWrap = el.parentElement;
+  const prevScrollLeft = stripWrap ? stripWrap.scrollLeft : 0;
 
   let adrHtml = '';
   const qTw = state.quotes['2330.TW'];
@@ -3942,6 +4079,10 @@ function renderTickerStrip() {
   el.querySelectorAll('[data-select]').forEach(btn => {
     btn.addEventListener('click', () => selectSymbol(btn.dataset.select));
   });
+
+  if (stripWrap) {
+    stripWrap.scrollLeft = prevScrollLeft;
+  }
 }
 
 function renderSearchDropdown(results) {
@@ -3995,14 +4136,20 @@ function renderWatchRowHtml(item, editOpts = null) {
     `;
   }
 
+  const mktCode = String(item.market || 'US').toUpperCase();
+  const mktCls = `mkt-${mktCode.toLowerCase()}`;
+  const mktShort = { FUTURES: '期', TW: '台', ETF: 'ETF', US: '美' }[mktCode] || '';
+  const showMktTag = (state.watchSort || 'default') !== 'default' && state.marketFilter === 'ALL' && mktShort;
+
   return `
-    <div class="watch-row ${active}" data-watch-sym="${escHtml(item.symbol)}">
+    <div class="watch-row ${mktCls} ${active}" data-watch-sym="${escHtml(item.symbol)}">
       <div style="min-width:0">
         <div class="watch-name" style="display:flex;align-items:center;gap:6px">
           <span style="overflow:hidden;text-overflow:ellipsis">${escHtml(pickDisplayName(item.symbol, q?.name, item.name))}</span>
           ${isHotVol ? `<span class="vol-hot-badge">🔥爆量</span>` : ''}
         </div>
         <div class="watch-sym mono">
+          ${showMktTag ? `<span class="watch-mkt-tag ${mktCls}">${mktShort}</span>` : ''}
           <span>${escHtml(item.symbol)}</span>
           <span class="session-tag ${sessClass}">${escHtml(sessLabel)}</span>
           ${hold ? `<span class="hold-pnl-pill ${dirClass(hold.pnlPct)}">持倉 ${fmtSigned(hold.pnlPct, '%')}</span>` : ''}
@@ -4180,6 +4327,15 @@ function stepWatchlistSymbol(delta) {
   selectSymbol(list[nextIdx].symbol);
 }
 
+function scrollHorizontalCenter(container, target, smooth = false) {
+  if (!container || !target) return;
+  const cRect = container.getBoundingClientRect();
+  const tRect = target.getBoundingClientRect();
+  const nextLeft = container.scrollLeft + (tRect.left - cRect.left) - (cRect.width - tRect.width) / 2;
+  container.scrollTo({ left: Math.max(0, nextLeft), behavior: smooth ? 'smooth' : 'auto' });
+}
+
+let lastQuickSwitchKey = '';
 function renderQuickSwitchBar() {
   const el = document.getElementById('quick-switch-bar');
   if (!el) return;
@@ -4189,6 +4345,7 @@ function renderQuickSwitchBar() {
     el.style.display = 'none';
     return;
   }
+  const prevScrollLeft = document.getElementById('qs-pills')?.scrollLeft || 0;
   el.style.display = '';
   el.innerHTML = `
     <button type="button" class="qs-nav-btn" id="btn-qs-prev" title="上一檔自選股">◀</button>
@@ -4214,9 +4371,15 @@ function renderQuickSwitchBar() {
   el.querySelectorAll('[data-qs-sym]').forEach(btn => {
     btn.addEventListener('click', () => selectSymbol(btn.dataset.qsSym));
   });
-  const activePill = el.querySelector('.qs-pill.active');
-  if (activePill) {
-    activePill.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+
+  const pillsEl = document.getElementById('qs-pills');
+  const nextKey = `${state.activeSymbol}|${state.marketFilter}|${state.watchSort}`;
+  if (pillsEl) {
+    pillsEl.scrollLeft = prevScrollLeft;
+    if (nextKey !== lastQuickSwitchKey) {
+      lastQuickSwitchKey = nextKey;
+      scrollHorizontalCenter(pillsEl, el.querySelector('.qs-pill.active'), false);
+    }
   }
 }
 
@@ -4242,6 +4405,7 @@ function renderStickyMiniBar() {
   document.getElementById('btn-mini-prev')?.addEventListener('click', () => stepWatchlistSymbol(-1));
   document.getElementById('btn-mini-next')?.addEventListener('click', () => stepWatchlistSymbol(1));
   el.querySelector('.sticky-mini-main')?.addEventListener('click', () => {
+    if (Date.now() - lastHeroSwipeAt < 400) return;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 }
@@ -4433,6 +4597,7 @@ function renderAdvisorPanel() {
   const el = document.getElementById('dtab-advisor');
   if (!el) return;
   if (document.activeElement && document.activeElement.closest('#rr-calc-box')) return;
+  const wasDetailsOpen = !!el.querySelector('details.advisor-details')?.open;
 
   const sig = state.signal;
   if (!sig || !sig.ready) {
@@ -4599,7 +4764,7 @@ function renderAdvisorPanel() {
       </div>
 
       <!-- 4. Collapsible Deep Details -->
-      <details class="advisor-details">
+      <details class="advisor-details" ${wasDetailsOpen ? 'open' : ''}>
         <summary class="advisor-details-summary">📋 展開五維度詳細推論與 K 線技術因子（${res.dimensions.length + sig.factors.length} 項）</summary>
         <div class="advisor-details-body">
           <div class="factors-list">
@@ -4797,21 +4962,35 @@ function renderEarningsPanel() {
 }
 
 // Sub-Tab 4: News Links & Major Price-Impacting Events
-function renderNewsPanel() {
+let lastNewsRenderFp = '';
+function renderNewsPanel(force = false) {
   const el = document.getElementById('dtab-news');
   if (!el) return;
 
   const marketEvents = detectMarketEvents();
   const newsData = state.newsData;
 
+  const newsEvents = newsData?.majorEvents || [];
+  const allNews = newsData?.news || [];
+  const fp = JSON.stringify([
+    state.activeSymbol,
+    !!state.loadingNews,
+    newsData?.timestamp || 0,
+    allNews.length,
+    marketEvents.map(e => `${e.tag}:${e.title}`),
+    newsData?.error || '',
+  ]);
+  if (!force && fp === lastNewsRenderFp && el.childElementCount > 0) {
+    return;
+  }
+
   if (state.loadingNews && !newsData) {
+    lastNewsRenderFp = fp;
     el.innerHTML = `<div class="empty-state">正在即時抓取相關財經新聞與重大事件分析...</div>`;
     return;
   }
 
-  const newsEvents = newsData?.majorEvents || [];
-  const allNews = newsData?.news || [];
-
+  lastNewsRenderFp = fp;
   el.innerHTML = `
     <div class="news-section">
       <div class="section-block cat-rose">
