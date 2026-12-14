@@ -60,8 +60,9 @@ export const DEFAULT_WORKSPACE = {
   showInlineOrderBook: false,
   symbolIntervals: {},     // remembers last-used timeframe per symbol
   marketFilter: 'ALL',
+  watchSort: 'default',    // 'default' | 'chg_desc' | 'chg_asc' | 'hot'
   modalCategory: 'ALL',
-  overlays: { ma: true, bb: true, volume: true, rsi: true, macd: true },
+  overlays: { ma: true, bb: true, volume: true, rsi: true, macd: true, vwap: true, levels: true },
 };
 
 function readJson(key, fallback) {
@@ -152,6 +153,7 @@ export const store = {
       showInlineOrderBook: !!ws.showInlineOrderBook,
       symbolIntervals: ws.symbolIntervals || {},
       marketFilter: ws.marketFilter,
+      watchSort: ws.watchSort || 'default',
       modalCategory: ws.modalCategory,
       overlays: ws.overlays,
     });

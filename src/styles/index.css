@@ -4847,6 +4847,395 @@ html, body {
   }
 }
 
+/* =====================================================================
+   v9 Batch A: Mobile 1-Row Sticky Tabs, Quick Switcher, Watchlist Radar
+   ===================================================================== */
+html, body {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+.watch-manage-btn {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
+.watch-manage-btn.active {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.watch-sort-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 20, 30, 0.5);
+}
+
+.watch-sort-btn {
+  padding: 4px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(11, 14, 20, 0.6);
+  text-align: center;
+  white-space: nowrap;
+  transition: all 0.15s;
+}
+
+.watch-sort-btn.active {
+  color: var(--accent);
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.watch-range-track {
+  width: 100%;
+  max-width: 120px;
+  height: 2px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.watch-range-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-muted);
+}
+
+.watch-range-fill.up {
+  background: var(--up);
+}
+
+.watch-range-fill.down {
+  background: var(--down);
+}
+
+.watch-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.watch-move-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.watch-move-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.watchlist-items.edit-mode .watch-remove {
+  opacity: 1;
+  color: var(--up);
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.28);
+}
+
+/* Quick Symbol Switcher above Quote Hero */
+.quick-switch-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  background: rgba(11, 14, 20, 0.92);
+  border-bottom: 1px solid var(--border);
+}
+
+.qs-nav-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(20, 27, 40, 0.85);
+  color: var(--text-secondary);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.qs-nav-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.qs-pills {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.qs-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.qs-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(20, 27, 40, 0.72);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.qs-pill.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-primary);
+}
+
+.qs-name {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qs-chg {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* Sticky Mini Bar & Indicator Drawer (Desktop defaults) */
+.sticky-mini-bar {
+  display: none;
+}
+
+.ind-drawer-toggle {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  /* Let topbar scroll off cleanly so sticky mini bar + sticky tabs maximize vertical screen space */
+  .topbar {
+    position: static;
+  }
+
+  /* Critical: allow sticky descendants inside .main-terminal-panel */
+  .panel.main-terminal-panel {
+    overflow: visible;
+  }
+
+  /* Hide remove X on mobile unless explicitly in Manage Mode (stops accidental deletion & frees 32px width!) */
+  .watch-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .watchlist-items:not(.edit-mode) .watch-remove {
+    display: none;
+  }
+
+  .watchlist-items.edit-mode .watch-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+
+  /* Compact Sticky Mini Bar when Quote Hero scrolls past top */
+  .sticky-mini-bar.visible {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    position: sticky;
+    top: env(safe-area-inset-top, 0px);
+    z-index: 36;
+    height: 38px;
+    padding: 0 8px;
+    background: rgba(11, 14, 20, 0.96);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+  }
+
+  .sticky-mini-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    overflow: hidden;
+  }
+
+  .sticky-mini-name {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sticky-mini-price {
+    font-weight: 800;
+    font-size: 13.5px;
+    flex-shrink: 0;
+  }
+
+  .sticky-mini-chg {
+    font-weight: 700;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  /* Single-Row Sticky Sub-Tab Rail (reclaims ~130px vertical chart height on initial screen!) */
+  #detail-tabs.detail-nav-groups {
+    position: sticky;
+    top: env(safe-area-inset-top, 0px);
+    z-index: 34;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    background: rgba(15, 20, 30, 0.96);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .main-terminal-panel.has-sticky-mini #detail-tabs.detail-nav-groups {
+    top: calc(38px + env(safe-area-inset-top, 0px));
+  }
+
+  #detail-tabs.detail-nav-groups::-webkit-scrollbar {
+    display: none;
+  }
+
+  #detail-tabs .detail-nav-group {
+    display: contents;
+  }
+
+  #detail-tabs .detail-group-pills,
+  #detail-tabs .detail-group-pills.cols-4,
+  #detail-tabs .detail-group-pills.cols-3,
+  #detail-tabs .detail-group-pills.cols-2 {
+    display: contents;
+  }
+
+  #detail-tabs .detail-tab {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 6px 10px;
+    border-radius: 999px;
+    font-size: clamp(11.5px, 3.1vw, 13px);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    background: rgba(20, 27, 40, 0.72);
+    white-space: nowrap;
+  }
+
+  #detail-tabs .detail-nav-group.cat-blue .detail-tab.active {
+    border-color: var(--cat-blue);
+    background: rgba(56, 189, 248, 0.16);
+    color: var(--text-primary);
+  }
+
+  #detail-tabs .detail-nav-group.cat-purple .detail-tab.active {
+    border-color: var(--cat-purple);
+    background: rgba(168, 85, 247, 0.16);
+    color: var(--text-primary);
+  }
+
+  #detail-tabs .detail-nav-group.cat-green .detail-tab.active {
+    border-color: var(--cat-green);
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--text-primary);
+  }
+
+  /* Compact K-line toolbar: 1-row timeframes scroll + collapsible indicator drawer */
+  #dtab-chart .section-block-head {
+    display: none;
+  }
+
+  #dtab-chart .tf-toolbar-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+  }
+
+  #dtab-chart .tf-group {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 4px;
+  }
+
+  #dtab-chart .tf-group::-webkit-scrollbar {
+    display: none;
+  }
+
+  #dtab-chart .tf-btn {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 5px 8px;
+  }
+
+  .ind-drawer-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: clamp(11px, 2.9vw, 12.5px);
+    font-weight: 700;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(20, 27, 40, 0.85);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .ind-drawer-toggle.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(56, 189, 248, 0.14);
+  }
+
+  #dtab-chart .overlay-group:not(.mobile-expanded) {
+    display: none;
+  }
+}
+
+
 
 
 

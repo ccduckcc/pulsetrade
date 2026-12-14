@@ -82,6 +82,9 @@ const state = {
   showInlineOrderBook: !!savedWorkspace.showInlineOrderBook,
   symbolIntervals: savedWorkspace.symbolIntervals || {},
   marketFilter: savedWorkspace.marketFilter || 'ALL',
+  watchSort: savedWorkspace.watchSort || 'default',
+  watchEditMode: false,
+  indDrawerOpen: false,
   modalCategory: savedWorkspace.modalCategory || 'ALL',
   overlays: { ...savedWorkspace.overlays },
   watchlist: store.getWatchlist(),
@@ -1270,7 +1273,7 @@ function mountShell() {
           <aside class="panel watchlist-panel section-block cat-amber" id="watchlist-panel">
             <div class="section-block-head">
               <span class="section-block-title">⭐ 自選股分類清單</span>
-              <span class="section-major-tag">大項</span>
+              <button type="button" class="btn-ghost watch-manage-btn" id="btn-watch-manage">✎ 管理</button>
             </div>
             <div class="search-box">
               <input type="text" class="search-input" id="symbol-search" placeholder="中文股名 / 代號搜尋（如 國巨、大立光、2330、NVDA）" autocomplete="off" />
@@ -1279,13 +1282,21 @@ function mountShell() {
             <div class="filter-pills" id="market-filters">
               ${MARKET_CATEGORIES.map(c => `<button class="filter-pill ${c.id === state.marketFilter ? 'active' : ''}" data-filter="${c.id}">${c.label}</button>`).join('')}
             </div>
+            <div class="watch-sort-bar" id="watch-sort-bar">
+              <button type="button" class="watch-sort-btn ${state.watchSort === 'default' ? 'active' : ''}" data-wsort="default">預設</button>
+              <button type="button" class="watch-sort-btn ${state.watchSort === 'chg_desc' ? 'active' : ''}" data-wsort="chg_desc">漲幅▼</button>
+              <button type="button" class="watch-sort-btn ${state.watchSort === 'chg_asc' ? 'active' : ''}" data-wsort="chg_asc">跌幅▼</button>
+              <button type="button" class="watch-sort-btn ${state.watchSort === 'hot' ? 'active' : ''}" data-wsort="hot">爆量🔥</button>
+            </div>
             <div class="watchlist-items" id="watchlist-items"></div>
           </aside>
 
           <div class="main-col" id="main-col">
             <div class="panel main-terminal-panel">
+              <div class="quick-switch-bar" id="quick-switch-bar"></div>
               <div class="quote-hero cat-blue" id="quote-hero"></div>
               <div id="unified-notice-slot"></div>
+              <div class="sticky-mini-bar" id="sticky-mini-bar"></div>
 
               <!-- 3 Color-Coded Major Category Navigation Blocks (大項色塊 + 小項功能鈕) -->
               <div class="detail-nav-groups" id="detail-tabs">
@@ -1334,15 +1345,16 @@ function mountShell() {
                     <span class="section-major-tag">即時看盤</span>
                   </div>
                   <div class="chart-toolbar">
-                    <div class="toolbar-sub-group">
+                    <div class="toolbar-sub-group tf-toolbar-row">
                       <span class="sub-item-tag">週期</span>
                       <div class="tf-group" id="tf-group">
                         ${TIMEFRAMES.map(tf => `<button class="tf-btn ${tf.id === state.interval ? 'active' : ''}" data-tf="${tf.id}">${tf.label}</button>`).join('')}
                       </div>
+                      <button type="button" class="ind-drawer-toggle ${state.indDrawerOpen ? 'active' : ''}" id="btn-ind-drawer">⚙️ 指標 ▾</button>
                     </div>
                     <div class="toolbar-sub-group">
                       <span class="sub-item-tag">指標</span>
-                      <div class="overlay-group" id="overlay-group">
+                      <div class="overlay-group ${state.indDrawerOpen ? 'mobile-expanded' : ''}" id="overlay-group">
                         <button class="ind-btn ${state.overlays.ma ? 'active' : ''}" data-ind="ma">MA/月線</button>
                         <button class="ind-btn ${state.overlays.bb ? 'active' : ''}" data-ind="bb">布林</button>
                         <button class="ind-btn ${state.overlays.volume ? 'active' : ''}" data-ind="volume">成交量</button>
@@ -1638,6 +1650,12 @@ function bindGlobalEvents() {
     }
   });
 
+  // Watchlist Manage Mode (prevents accidental deletion & unlocks reorder arrows)
+  document.getElementById('btn-watch-manage')?.addEventListener('click', () => {
+    state.watchEditMode = !state.watchEditMode;
+    renderWatchlist();
+  });
+
   // Watchlist category filter pills
   document.getElementById('market-filters').addEventListener('click', e => {
     const btn = e.target.closest('[data-filter]');
@@ -1650,6 +1668,35 @@ function bindGlobalEvents() {
     renderWatchlist();
   });
 
+  // Watchlist Radar Sort Bar
+  document.getElementById('watch-sort-bar')?.addEventListener('click', e => {
+    const btn = e.target.closest('[data-wsort]');
+    if (!btn) return;
+    state.watchSort = btn.dataset.wsort;
+    persistWorkspace();
+    document.querySelectorAll('#watch-sort-bar .watch-sort-btn').forEach(b =>
+      b.classList.toggle('active', b === btn)
+    );
+    renderWatchlist();
+  });
+
+  // Sticky mini quote bar observer when #quote-hero scrolls off screen on mobile
+  const heroEl = document.getElementById('quote-hero');
+  const miniBarEl = document.getElementById('sticky-mini-bar');
+  const termPanelEl = document.querySelector('.main-terminal-panel');
+  if (heroEl && miniBarEl && 'IntersectionObserver' in window) {
+    const obs = new IntersectionObserver(
+      entries => {
+        const entry = entries[0];
+        const showMini = window.innerWidth <= 960 && !entry.isIntersecting && entry.boundingClientRect.top < 80;
+        miniBarEl.classList.toggle('visible', showMini);
+        termPanelEl?.classList.toggle('has-sticky-mini', showMini);
+      },
+      { threshold: 0 }
+    );
+    obs.observe(heroEl);
+  }
+
   // Timeframe buttons (remembered per symbol AND globally!)
   document.getElementById('tf-group').addEventListener('click', e => {
     const btn = e.target.closest('[data-tf]');
@@ -1661,6 +1708,19 @@ function bindGlobalEvents() {
       b.classList.toggle('active', b === btn)
     );
     fetchHistory();
+  });
+
+  // Mobile indicator drawer toggle
+  document.getElementById('btn-ind-drawer')?.addEventListener('click', () => {
+    state.indDrawerOpen = !state.indDrawerOpen;
+    const btn = document.getElementById('btn-ind-drawer');
+    const grp = document.getElementById('overlay-group');
+    if (btn) {
+      btn.classList.toggle('active', state.indDrawerOpen);
+      btn.textContent = state.indDrawerOpen ? '⚙️ 指標 ▴' : '⚙️ 指標 ▾';
+    }
+    grp?.classList.toggle('mobile-expanded', state.indDrawerOpen);
+    setTimeout(() => chartPanel?.resize(), 20);
   });
 
   // Indicator toggles (persisted!)
@@ -3360,13 +3420,23 @@ function renderSearchDropdown(results) {
   });
 }
 
-function renderWatchRowHtml(item) {
+function renderWatchRowHtml(item, editOpts = null) {
   const q = state.quotes[item.symbol];
   const d = q ? dirClass(q.change) : 'flat';
   const active = state.activeSymbol === item.symbol ? 'active' : '';
   const sessClass = q?.session === 'NIGHT' ? 'night' : (q?.session === 'REGULAR' ? 'live' : '');
   const sessLabel = q?.sessionLabel || item.market;
   const isHotVol = !!state.hotVolumeSymbols[item.symbol];
+
+  let rangeHtml = '';
+  if (q && q.high > q.low && q.price != null) {
+    const posPct = Math.max(0, Math.min(100, Math.round(((q.price - q.low) / (q.high - q.low)) * 100)));
+    rangeHtml = `
+      <div class="watch-range-track" title="今日價位區間 ${posPct}% (${fmtPrice(q.low)} ~ ${fmtPrice(q.high)})">
+        <div class="watch-range-fill ${d}" style="width:${posPct}%"></div>
+      </div>
+    `;
+  }
 
   return `
     <div class="watch-row ${active}" data-watch-sym="${escHtml(item.symbol)}">
@@ -3379,12 +3449,19 @@ function renderWatchRowHtml(item) {
           <span>${escHtml(item.symbol)}</span>
           <span class="session-tag ${sessClass}">${escHtml(sessLabel)}</span>
         </div>
+        ${rangeHtml}
       </div>
       <div class="watch-price-col mono">
         <div class="watch-price text-${d}">${q ? fmtPrice(q.price) : '--'}</div>
         <div class="watch-chg text-${d}">${q ? fmtSigned(q.changePct, '%') : '--'}</div>
       </div>
-      <button class="watch-remove" data-del-sym="${escHtml(item.symbol)}" title="移出自選">✕</button>
+      ${state.watchEditMode ? `
+        <div class="watch-edit-actions">
+          <button type="button" class="watch-move-btn" data-move-up="${escHtml(item.symbol)}" ${editOpts?.isFirst ? 'disabled' : ''} title="上移">↑</button>
+          <button type="button" class="watch-move-btn" data-move-down="${escHtml(item.symbol)}" ${editOpts?.isLast ? 'disabled' : ''} title="下移">↓</button>
+          <button type="button" class="watch-remove" data-del-sym="${escHtml(item.symbol)}" title="移出自選">✕</button>
+        </div>
+      ` : `<button type="button" class="watch-remove" data-del-sym="${escHtml(item.symbol)}" title="移出自選">✕</button>`}
     </div>
   `;
 }
@@ -3392,6 +3469,14 @@ function renderWatchRowHtml(item) {
 function renderWatchlist() {
   const el = document.getElementById('watchlist-items');
   if (!el) return;
+
+  const manageBtn = document.getElementById('btn-watch-manage');
+  if (manageBtn) {
+    manageBtn.classList.toggle('active', state.watchEditMode);
+    manageBtn.textContent = state.watchEditMode ? '✓ 完成' : '✎ 管理';
+  }
+  el.classList.toggle('edit-mode', !!state.watchEditMode);
+
   const filtered = state.watchlist.filter(item =>
     state.marketFilter === 'ALL' ? true : item.market === state.marketFilter
   );
@@ -3401,7 +3486,31 @@ function renderWatchlist() {
     return;
   }
 
-  if (state.marketFilter === 'ALL') {
+  const sortMode = state.watchSort || 'default';
+  if (sortMode !== 'default') {
+    const sorted = [...filtered].sort((a, b) => {
+      const qa = state.quotes[a.symbol];
+      const qb = state.quotes[b.symbol];
+      const pa = qa?.changePct != null ? Number(qa.changePct) : null;
+      const pb = qb?.changePct != null ? Number(qb.changePct) : null;
+      if (sortMode === 'chg_desc') {
+        return (pb ?? -9999) - (pa ?? -9999);
+      }
+      if (sortMode === 'chg_asc') {
+        return (pa ?? 9999) - (pb ?? 9999);
+      }
+      if (sortMode === 'hot') {
+        const ha = state.hotVolumeSymbols[a.symbol] ? 1 : 0;
+        const hb = state.hotVolumeSymbols[b.symbol] ? 1 : 0;
+        if (ha !== hb) return hb - ha;
+        return Math.abs(pb ?? 0) - Math.abs(pa ?? 0);
+      }
+      return 0;
+    });
+    el.innerHTML = sorted
+      .map((item, idx) => renderWatchRowHtml(item, { isFirst: idx === 0, isLast: idx === sorted.length - 1 }))
+      .join('');
+  } else if (state.marketFilter === 'ALL') {
     const order = ['FUTURES', 'TW', 'ETF', 'US'];
     const grpCat = { FUTURES: 'cat-amber', TW: 'cat-blue', ETF: 'cat-green', US: 'cat-purple' };
     let html = '';
@@ -3409,17 +3518,47 @@ function renderWatchlist() {
       const groupItems = filtered.filter(i => i.market === grp);
       if (!groupItems.length) continue;
       html += `<div class="watch-group-header ${grpCat[grp]}"><span>${CATEGORY_GROUP_LABEL[grp]}</span><span class="watch-group-count">${groupItems.length} 檔</span></div>`;
-      html += groupItems.map(renderWatchRowHtml).join('');
+      html += groupItems.map(item => {
+        const rawIdx = state.watchlist.findIndex(w => w.symbol === item.symbol);
+        return renderWatchRowHtml(item, {
+          isFirst: rawIdx <= 0,
+          isLast: rawIdx >= state.watchlist.length - 1,
+        });
+      }).join('');
     }
     el.innerHTML = html;
   } else {
-    el.innerHTML = filtered.map(renderWatchRowHtml).join('');
+    el.innerHTML = filtered.map(item => {
+      const rawIdx = state.watchlist.findIndex(w => w.symbol === item.symbol);
+      return renderWatchRowHtml(item, {
+        isFirst: rawIdx <= 0,
+        isLast: rawIdx >= state.watchlist.length - 1,
+      });
+    }).join('');
   }
 
   el.querySelectorAll('[data-watch-sym]').forEach(row => {
     row.addEventListener('click', e => {
-      if (e.target.closest('[data-del-sym]')) return;
+      if (e.target.closest('[data-del-sym]') || e.target.closest('[data-move-up]') || e.target.closest('[data-move-down]')) return;
       selectSymbol(row.dataset.watchSym);
+    });
+  });
+
+  el.querySelectorAll('[data-move-up], [data-move-down]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const sym = btn.dataset.moveUp || btn.dataset.moveDown;
+      const dir = btn.dataset.moveUp ? -1 : 1;
+      const idx = state.watchlist.findIndex(w => w.symbol === sym);
+      if (idx < 0) return;
+      const targetIdx = idx + dir;
+      if (targetIdx < 0 || targetIdx >= state.watchlist.length) return;
+      const tmp = state.watchlist[idx];
+      state.watchlist[idx] = state.watchlist[targetIdx];
+      state.watchlist[targetIdx] = tmp;
+      store.saveWatchlist(state.watchlist);
+      renderWatchlist();
+      renderQuickSwitchBar();
     });
   });
 
@@ -3435,12 +3574,87 @@ function renderWatchlist() {
   });
 }
 
+function stepWatchlistSymbol(delta) {
+  const list = state.watchlist;
+  if (!list.length) return;
+  const idx = list.findIndex(w => w.symbol === state.activeSymbol);
+  const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+  selectSymbol(list[nextIdx].symbol);
+}
+
+function renderQuickSwitchBar() {
+  const el = document.getElementById('quick-switch-bar');
+  if (!el) return;
+  const list = state.watchlist || [];
+  if (!list.length) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = '';
+  el.innerHTML = `
+    <button type="button" class="qs-nav-btn" id="btn-qs-prev" title="上一檔自選股">◀</button>
+    <div class="qs-pills" id="qs-pills">
+      ${list.map(w => {
+        const q = state.quotes[w.symbol];
+        const d = q ? dirClass(q.changePct) : 'flat';
+        const active = w.symbol === state.activeSymbol ? 'active' : '';
+        const disp = pickDisplayName(w.symbol, q?.name, w.name).replace(/\s+Common.*$/i, '');
+        return `
+          <button type="button" class="qs-pill ${active}" data-qs-sym="${escHtml(w.symbol)}">
+            <span class="qs-name">${escHtml(disp)}</span>
+            <span class="qs-chg mono text-${d}">${q ? fmtSigned(q.changePct, '%') : '--'}</span>
+          </button>
+        `;
+      }).join('')}
+    </div>
+    <button type="button" class="qs-nav-btn" id="btn-qs-next" title="下一檔自選股">▶</button>
+  `;
+
+  document.getElementById('btn-qs-prev')?.addEventListener('click', () => stepWatchlistSymbol(-1));
+  document.getElementById('btn-qs-next')?.addEventListener('click', () => stepWatchlistSymbol(1));
+  el.querySelectorAll('[data-qs-sym]').forEach(btn => {
+    btn.addEventListener('click', () => selectSymbol(btn.dataset.qsSym));
+  });
+  const activePill = el.querySelector('.qs-pill.active');
+  if (activePill) {
+    activePill.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+  }
+}
+
+function renderStickyMiniBar() {
+  const el = document.getElementById('sticky-mini-bar');
+  if (!el) return;
+  const q = state.quotes[state.activeSymbol];
+  const watchMeta = state.watchlist.find(w => w.symbol === state.activeSymbol);
+  const name = pickDisplayName(state.activeSymbol, q?.name, watchMeta?.name || state.activeSymbol);
+  const d = q ? dirClass(q.change) : 'flat';
+  const sessClass = q?.session === 'NIGHT' ? 'night' : (q?.session === 'REGULAR' ? 'live' : '');
+
+  el.innerHTML = `
+    <button type="button" class="qs-nav-btn" id="btn-mini-prev" title="上一檔">◀</button>
+    <div class="sticky-mini-main">
+      <span class="sticky-mini-name">${escHtml(name)}</span>
+      ${q?.sessionLabel ? `<span class="session-tag ${sessClass}">${escHtml(q.sessionLabel)}</span>` : ''}
+      <span class="sticky-mini-price mono text-${d}">${q ? fmtPrice(q.price) : '--'}</span>
+      <span class="sticky-mini-chg mono text-${d}">${q ? fmtSigned(q.changePct, '%') : '--'}</span>
+    </div>
+    <button type="button" class="qs-nav-btn" id="btn-mini-next" title="下一檔">▶</button>
+  `;
+  document.getElementById('btn-mini-prev')?.addEventListener('click', () => stepWatchlistSymbol(-1));
+  document.getElementById('btn-mini-next')?.addEventListener('click', () => stepWatchlistSymbol(1));
+  el.querySelector('.sticky-mini-main')?.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+}
+
 function renderQuoteHero() {
+  renderQuickSwitchBar();
+  renderStickyMiniBar();
   const el = document.getElementById('quote-hero');
   if (!el) return;
   const q = state.quotes[state.activeSymbol];
   const watchMeta = state.watchlist.find(w => w.symbol === state.activeSymbol);
-  const name = q?.name || watchMeta?.name || state.activeSymbol;
+  const name = pickDisplayName(state.activeSymbol, q?.name, watchMeta?.name || state.activeSymbol);
   const d = q ? dirClass(q.change) : 'flat';
   const sessClass = q?.session === 'NIGHT' ? 'night' : (q?.session === 'REGULAR' ? 'live' : '');
 
